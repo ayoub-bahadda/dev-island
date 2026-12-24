@@ -28,7 +28,7 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Cache Blood packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/blood/pkgs
           key: blood-pkgs-${{ hashFiles('package.lock') }}
