@@ -1,0 +1,268 @@
+/// A macOS desktop for the film: wallpaper, menu bar, windows, Dock and pointer, drawn by hand so
+/// nobody's real screen is in it.
+namespace dev_island
+
+pub const DESK_W: f32 = 1200.0
+pub const DESK_H: f32 = 780.0
+
+/// What is on the desktop now.
+@derive(Copy) pub struct Desktop {
+    /// Pointer tip.
+    x: f32 = 0.0
+    y: f32 = 0.0
+    pressed: bool = false
+    /// Top left of the terminal, which gets dragged.
+    term_x: f32 = 700.0
+    term_y: f32 = 360.0
+    /// Characters typed in the editor so far.
+    typed: f32 = 0.0
+    /// Lines the terminal has printed.
+    lines: u64 = 0
+    monitor: bool = false
+    wall: ui.ImageId = ui.ImageId.none()
+}
+
+pub const WALL_W: u64 = 1200
+pub const WALL_H: u64 = 780
+
+/// Folds of coral, crimson and plum, one behind the other, each lit along its edge.
+pub fn wallpaper() -> Vec<u8> {
+    let top: [[f32; 3]; 6] = [[226.0, 58.0, 74.0], [252.0, 104.0, 92.0], [255.0, 146.0, 116.0], [236.0, 62.0, 84.0], [168.0, 22.0, 62.0], [84.0, 12.0, 48.0]]
+    let px: Vec<u8> = Vec.with_capacity<u8>(WALL_W * WALL_H * 4)
+    for y in 0..WALL_H {
+        for x in 0..WALL_W {
+            let u = x.to_f32() / WALL_W.to_f32()
+            let w = y.to_f32() / WALL_H.to_f32()
+            let c: [f32; 3] = [196.0, 34.0, 62.0]
+            for k in 0..6u64 {
+                let i = k.to_f32()
+                let edge = 0.10 + 0.145 * i + 0.13 * std.f32.sin(u * (2.3 + 0.35 * i) + 0.9 * i + 0.4) + 0.05 * std.f32.sin(u * 5.1 - 1.3 * i)
+                let into = w - edge
+                if into > 0.0 {
+                    let cover = std.f32.clamp(into * 420.0, 0.0, 1.0)
+                    let lit = 0.30 * std.f32.exp(-into * 26.0)
+                    let deep = 1.0 - 0.42 * std.f32.clamp(into * 2.6, 0.0, 1.0)
+                    for q in 0..3u64 {
+                        let v = std.f32.min(top[k][q] * deep + 255.0 * lit * (0.55 + 0.45 * top[k][q] / 255.0), 255.0)
+                        c[q] = c[q] + (v - c[q]) * cover
+                    }
+                } else {
+                    // The fold in front shades the one behind it.
+                    let shade = 1.0 - 0.34 * std.f32.exp(into * 24.0)
+                    for q in 0..3u64 { c[q] = c[q] * shade }
+                }
+            }
+            for q in 0..3u64 { px.push(c[q].to_u8()) }
+            px.push(255u8)
+        }
+    }
+    px
+}
+
+pub fn rgb(hex: u32, a: f32) -> ui.Color { ui.Color.from_rgb(hex, a) }
+
+pub fn sans(size: f32, face: u8, hex: u32, a: f32, mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(rgb(hex, a)), font: ui.Font { size_pt: size, face } })
+}
+
+pub fn code(size: f32, hex: u32, mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(rgb(hex, 1.0)), font: ui.Font { size_pt: size, face: ui.FACE_MONO } })
+}
+
+/// Everything in this box starts at a fixed place on the desktop.
+priv fn spot(x: f32, y: f32) -> ui.Box { ui.Box { h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } } }
+
+priv fn glyph(key: str, name: str, size: f32, hex: u32, a: f32, mut v: ui.View<Msg>) {
+    v.icon_styled(key, name, ui.Size { w: size, h: size }, ui.IconSpec { weight: 1u8 }, v.style(ui.Style { color: .Some(rgb(hex, a)) }))
+}
+
+priv enum Pane { Editor, Terminal, Monitor }
+
+/// A window with its title bar and buttons.
+priv fn window(key: str, title: str, pane: Pane, d: Desktop, x: f32, y: f32, w: f32, h: f32, front: bool, mut v: ui.View<Msg>) {
+    v.col(key, spot(x, y)) { mut v =>
+        v.col("win", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style {
+            bg: .Some(rgb(0x141414u32, 0.985)), radius: 11.0, squircle: true, clip_children: true, border_w: 1.0, border: .Some(rgb(0xffffffu32, 0.13))
+            shadow_blur: if front { 34.0 } else { 20.0 }, shadow_dy: if front { 16.0 } else { 8.0 }, shadow_alpha: if front { 0.62 } else { 0.42 }
+        }) }) { mut v =>
+            v.row("bar", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(13.0, 0.0), style: v.style(ui.Style { bg: .Some(rgb(0x232222u32, 1.0)) }) }) { mut v =>
+                for k in 0..3u64 {
+                    let ink = if !front { 0x4a4948u32 } else if k == 0 { 0xff5f57u32 } else if k == 1 { 0xfebc2eu32 } else { 0x28c840u32 }
+                    v.rect("b${k}", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, style: v.style(ui.Style { bg: .Some(rgb(ink, 1.0)), radius: 6.0 }) })
+                }
+                v.rect("g", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 1.0 } })
+                v.text("t", title, sans(12.5, ui.FACE_SEMIBOLD, 0xe6e4e2u32, if front { 0.9 } else { 0.45 }, mut v))
+            }
+            match pane {
+                .Editor => editor_body(d, mut v)
+                .Terminal => terminal_body(d, mut v)
+                .Monitor => monitor_body(mut v)
+            }
+        }
+    }
+}
+
+/// Real code: the part of `scene.blood` that decides how the blood melts.
+priv const CODE: [str; 24] = [
+    "/// Distance to the surface: a smooth union of the drops.",
+    "priv fn dist(ds: [Drop], x: f32, y: f32, z: f32) -> f32 {",
+    "    let d: f32 = 1000.0",
+    "    for s in ds {",
+    "        let dx = x - s.x",
+    "        let dy = y - s.y",
+    "        let dz = z - s.z",
+    "        let e = std.f32.sqrt(dx * dx + dy * dy + dz * dz) - s.r",
+    "        let h = std.f32.max(MELT - std.f32.abs(d - e), 0.0) / MELT",
+    "        d = std.f32.min(d, e) - h * h * MELT * 0.25",
+    "    }",
+    "    d",
+    "}",
+    "",
+    "/// The shot behind a panel `tall` texels high.",
+    "pub fn panel_shot(tall: f32) -> Shot3 {",
+    "    Shot3 {",
+    "        w: SCENE_W",
+    "        h: SCENE_H",
+    "        cx: SCENE_W.to_f32() * 0.62",
+    "        cy: tall * 0.52",
+    "        size: std.f32.min(tall * 0.27, SPREAD) / SPREAD",
+    "        rows: std.num.min<u64>(tall.to_u64() + 1, SCENE_H)",
+    "    }",
+]
+
+priv const PRINTS: [str; 9] = [
+    "~/code/dev-island  main", "$ make check lint test", "ok: check", "blood lint", "blood test",
+    "ok picked=35 executed=35 passed=35 failed=0", "", "~/code/dev-island  main", "$",
+]
+
+priv const FILES: [str; 9] = ["agents.blood", "forms.blood", "main.blood", "markdown.blood", "model.blood", "scene.blood", "sound.blood", "store.blood", "view.blood"]
+
+priv fn editor_body(d: Desktop, mut v: ui.View<Msg>) {
+    v.row("ed", ui.Box { h: .Fill }) { mut v =>
+        v.col("side", ui.Box { w: .Fixed { pt: 158.0 }, h: .Fill, gap: 2.0, pad: ui.Insets.xy(10.0, 12.0), style: v.style(ui.Style { bg: .Some(rgb(0x1a1919u32, 1.0)) }) }) { mut v =>
+            v.text("src", "src", sans(11.0, ui.FACE_SEMIBOLD, 0x8f8b88u32, 1.0, mut v))
+            for i in 0..FILES.len() {
+                let on = i == 5
+                v.row_ix(i, ui.Box { h: .Fixed { pt: 23.0 }, align: .Center, gap: 7.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { bg: if on { .Some(rgb(0xffffffu32, 0.09)) } else { .None }, radius: 5.0 }) }) { mut v =>
+                    glyph("i", "drop.fill", 10.0, 0xdc1f3au32, if on { 1.0 } else { 0.55 }, mut v)
+                    v.text("n", FILES[i], sans(12.0, ui.FACE_REGULAR, 0xe6e4e2u32, if on { 1.0 } else { 0.62 }, mut v))
+                }
+            }
+        }
+        v.col("code", ui.Box { h: .Fill, pad: ui.Insets { left: 14.0, right: 0.0, top: 12.0, bottom: 0.0 } }) { mut v =>
+            let left = d.typed
+            for i in 0..CODE.len() {
+                let text = CODE[i]
+                let n = columns(text).to_f32()
+                let shown = std.f32.clamp(left, 0.0, n)
+                let here = left >= 0.0 && left < n + 1.0
+                left -= n + 1.0
+                v.row_ix(i, ui.Box { h: .Fixed { pt: 19.0 }, align: .Center }) { mut v =>
+                    v.row("no", ui.Box { w: .Fixed { pt: 34.0 } }) { mut v => v.text("n", "${i + 58}", code(11.0, 0x4a4745u32, mut v)) }
+                    if shown > 0.0 {
+                        let ink = if text.starts_with("///") { 0x77726eu32 } else if text.contains("fn ") { 0xff6b7eu32 } else if text.contains("let ") || text.contains("for ") { 0xe9e4dfu32 } else { 0xb9b3aeu32 }
+                        v.text("t", text[0..byte_at(text, shown.to_u64())], code(12.0, ink, mut v))
+                    }
+                    if here { v.rect("caret", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: 15.0 }, style: v.style(ui.Style { bg: .Some(rgb(0xff4258u32, 1.0)) }) }) }
+                }
+            }
+        }
+    }
+}
+
+priv fn terminal_body(d: Desktop, mut v: ui.View<Msg>) {
+    v.col("tty", ui.Box { h: .Fill, gap: 3.0, pad: ui.Insets.xy(14.0, 11.0), style: v.style(ui.Style { bg: .Some(rgb(0x0c0b0bu32, 1.0)) }) }) { mut v =>
+        for i in 0..std.num.min<u64>(d.lines, PRINTS.len()) {
+            let line = PRINTS[i]
+            v.row_ix(i, ui.Box { h: .Fixed { pt: 17.0 }, align: .Center }) { mut v =>
+                v.text("l", line, code(12.0, if line.starts_with("~") { 0xff6b7eu32 } else if line.starts_with("ok") { 0x7fd488u32 } else { 0xd7d2ceu32 }, mut v))
+            }
+        }
+    }
+}
+
+/// Only measured numbers: the island idle on a MacBook Pro with M5.
+priv fn monitor_body(mut v: ui.View<Msg>) {
+    v.col("am", ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, 0.0) }) { mut v =>
+        monitor_row("head", "Process Name", "% CPU", "Memory", false, true, mut v)
+        monitor_row("us", "Dev Island", "0.1", "83 MB", true, false, mut v)
+        for i in 0..7u64 {
+            v.row_ix(i, ui.Box { h: .Fixed { pt: 27.0 }, align: .Center, gap: 0.0, pad: ui.Insets.xy(18.0, 0.0), style: v.style(ui.Style { bg: if i % 2 == 0 { .Some(rgb(0xffffffu32, 0.03)) } else { .None } }) }) { mut v =>
+                v.rect("a", ui.Box { w: .Fixed { pt: 90.0 + (i * 37 % 70).to_f32() }, h: .Fixed { pt: 7.0 }, style: v.style(ui.Style { bg: .Some(rgb(0xffffffu32, 0.10)), radius: 3.5 }) })
+            }
+        }
+    }
+}
+
+priv fn monitor_row(key: str, name: str, cpu: str, mem: str, hot: bool, head: bool, mut v: ui.View<Msg>) {
+    v.row(key, ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(18.0, 0.0), style: v.style(ui.Style { bg: if hot { .Some(rgb(0xdc1f3au32, 1.0)) } else { .None } }) }) { mut v =>
+        let face = if hot { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
+        let a: f32 = if head { 0.5 } else { 1.0 }
+        v.text("n", name, sans(13.0, face, 0xffffffu32, a, mut v))
+        v.space()
+        v.row("c", ui.Box { w: .Fixed { pt: 74.0 }, justify: .End }) { mut v => v.text("t", cpu, sans(13.0, face, 0xffffffu32, a, mut v)) }
+        v.row("m", ui.Box { w: .Fixed { pt: 96.0 }, justify: .End }) { mut v => v.text("t", mem, sans(13.0, face, 0xffffffu32, a, mut v)) }
+    }
+}
+
+/// The menu bar, minus the notch.
+priv fn menu_bar(mut v: ui.View<Msg>) {
+    v.row("menu", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 17.0, pad: ui.Insets { left: 18.0, right: 14.0, top: 0.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(rgb(0x000000u32, 0.30)) }) }) { mut v =>
+        glyph("me", "command", 13.0, 0xffffffu32, 0.95, mut v)
+        v.text("app", "Editor", sans(13.0, ui.FACE_BOLD, 0xffffffu32, 0.96, mut v))
+        for name in ["File", "Edit", "View", "Go", "Window", "Help"] { v.text(name, name, sans(13.0, ui.FACE_MEDIUM, 0xffffffu32, 0.90, mut v)) }
+        v.space()
+        for name in ["battery.75percent", "wifi", "magnifyingglass", "switch.2"] { glyph(name, name, 15.0, 0xffffffu32, 0.92, mut v) }
+        v.text("clock", "Thu 24 Dec  16:42", sans(13.0, ui.FACE_MEDIUM, 0xffffffu32, 0.94, mut v))
+    }
+}
+
+priv fn dock(mut v: ui.View<Msg>) {
+    let apps: [str; 9] = ["folder.fill", "globe", "envelope.fill", "message.fill", "calendar", "terminal.fill", "chevron.left.forwardslash.chevron.right", "music.note", "gearshape.fill"]
+    let inks: [u32; 9] = [0x3b8ef0u32, 0x2d9cdbu32, 0x4aa3ffu32, 0x34c759u32, 0xf2f2f2u32, 0x1e1e1eu32, 0x7d5fffu32, 0xfa3e5au32, 0x8e8e93u32]
+    v.col("dock", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 8.0 } }) { mut v =>
+        v.row("shelf", ui.Box { w: .Hug, h: .Fixed { pt: 62.0 }, align: .Center, gap: 9.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style {
+            bg: .Some(rgb(0x2a2426u32, 0.72)), radius: 18.0, squircle: true, border_w: 1.0, border: .Some(rgb(0xffffffu32, 0.16))
+        }) }) { mut v =>
+            for i in 0..9u64 {
+                v.row_ix(i, ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(rgb(inks[i], 1.0)), radius: 10.5, squircle: true }) }) { mut v =>
+                    glyph("g", apps[i], 23.0, if i == 4 { 0xe5383bu32 } else { 0xffffffu32 }, 1.0, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn at_scale(k: f32, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x: x * k, y: y * k } }
+
+/// The arrow pointer, tip at the box's top left.
+priv fn pointer(d: Desktop, mut v: ui.View<Msg>) {
+    let k: f32 = if d.pressed { 0.88 } else { 1.0 }
+    v.col("pointer", spot(d.x, d.y)) { mut v =>
+        v.canvas("arrow", ui.Size { w: 24.0, h: 30.0 }, |mut g, _| {
+            for layer in 0..2u64 {
+                let ink = rgb(if layer == 0 { 0xffffffu32 } else { 0x000000u32 }, 1.0)
+                let o: f32 = if layer == 0 { 0.0 } else { 1.25 }
+                g.tri_solid(at_scale(k, o, o * 2.2), at_scale(k, o, 19.0 - o * 2.0), at_scale(k, 13.4 - o * 2.0, 13.4 - o * 0.4), ink, 0u32)
+                g.line(at_scale(k, 6.2, 12.5), at_scale(k, 9.4, 20.0 - o), ui.canvas.StrokeStyle { width: if layer == 0 { 5.4 * k } else { 3.0 * k }, ink })
+            }
+        })
+    }
+}
+
+/// The desktop under the island.
+pub fn desktop(d: Desktop, mut v: ui.View<Msg>) {
+    v.stack("desk", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.image("wall", ui.Size { w: DESK_W, h: DESK_H }, d.wall)
+        if d.monitor {
+            window("mon", "Activity Monitor", .Monitor, d, 330.0, 220.0, 540.0, 300.0, true, mut v)
+        } else {
+            window("edit", "scene.blood", .Editor, d, 96.0, 74.0, 720.0, 540.0, true, mut v)
+            window("term", "dev-island", .Terminal, d, d.term_x, d.term_y, 420.0, 246.0, false, mut v)
+        }
+        dock(mut v)
+        menu_bar(mut v)
+    }
+}
+
+pub fn draw_pointer(d: Desktop, mut v: ui.View<Msg>) { pointer(d, mut v) }

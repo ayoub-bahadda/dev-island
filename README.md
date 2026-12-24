@@ -187,9 +187,10 @@ dev-island/
 │   ├── sys.blood          native calls and background probes
 │   ├── main.blood         run loop and effects
 │   ├── docs.blood         renders the README images from demo data
+│   ├── desktop.blood      the recreated macOS desktop the film plays on
 │   └── film.blood         the release film, with score.blood as its soundtrack
 ├── native/                agent pipes · speech · Mach counters · panel placement and focus
-├── film/                  the voice, and what puts frames and sound into a video
+├── film/                  the voice, and the 3D MacBook that plays the film
 ├── packaging/Info.plist   app bundle metadata
 └── docs/                  images used here
 ```

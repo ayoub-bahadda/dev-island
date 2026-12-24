@@ -12,14 +12,11 @@ import numpy as np
 import soundfile as sf
 from kokoro_onnx import Kokoro
 
-RATE, SECS = 44100, 35.0
+RATE, SECS = 44100, 32.0
 
 # start (s), latest end (s), speed, words. One person, talking to their computer.
 LINES = [
-    (2.00, 4.10, 1.05, "Why did checkout get slower this week?"),
-    (6.40, 7.75, 1.10, "Write the release notes."),
-    (9.00, 10.30, 1.10, "And bump Node, everywhere."),
-    (24.20, 25.80, 1.02, "Nice. Open a pull request."),
+    (7.60, 9.55, 1.05, "Why did checkout get slower this week?"),
 ]
 
 
