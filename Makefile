@@ -54,7 +54,7 @@ film: build
 	film/make.sh
 
 dist: app
-	cd $(BUILD) && ditto -c -k --keepParent "Dev Island.app" "dev-island-$(VERSION)-macos-arm64.zip"
+	cd $(BUILD) && ditto -c -k --norsrc --noextattr --keepParent "Dev Island.app" "dev-island-$(VERSION)-macos-arm64.zip"
 	@echo "$(BUILD)/dev-island-$(VERSION)-macos-arm64.zip"
 
 clean:
