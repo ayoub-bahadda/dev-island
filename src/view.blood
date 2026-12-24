@@ -1,0 +1,165 @@
+/// The island in blood-lang.org's look: pure black, monospace, red ink and a dithered blood
+/// texture. Closed it wraps the notch; open it drops into a small panel with music, ports
+/// and machine load.
+namespace dev_island
+
+priv const BLOOD: u32 = 0xe11d48u32
+priv const PALE: u32 = 0xfda4afu32
+priv const WHITE: u32 = 0xffffffu32
+priv const GRAY: u32 = 0x8a8a8eu32
+priv const LINE: u32 = 0x232326u32
+
+priv fn c(rgb: u32, a: f32) -> ui.Color { ui.Color.from_rgb(rgb, a) }
+
+priv fn mono(size: f32, rgb: u32, mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(c(rgb, 1.0)), font: ui.Font { size_pt: size, face: ui.FACE_MONO } })
+}
+
+pub fn draw(id: Win, s: Island, mut v: ui.View<Msg>) {
+    let sc = s.screen
+    let ch = closed_h(sc)
+    let w = v.spring("w", if s.open { open_w(sc) } else { closed_w(sc) }, ui.motion.MORPH)
+    let h = v.spring("h", if s.open { open_h(sc) } else { ch }, ui.motion.MORPH)
+    let rad = v.spring("r", if s.open { 24.0 } else { ch * 0.42 }, ui.motion.MORPH)
+    let reveal = v.spring("reveal", if s.open { 1.0 } else { 0.0 }, ui.motion.SWIFT)
+    let hovering = s.hover
+    v.key(ui.KeyIn.Hotkey { id: 1u32 }, ui.Mods {}, Msg.Toggle)
+
+    v.row("root", ui.Box { h: .Fill, justify: .Center, align: .Start }) { mut v =>
+        v.col("island", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style {
+            bg: .Some(c(0x000000u32, 1.0)), clip_children: true
+            radii: .Some(ui.CornerRadii { bl: rad, br: rad })
+        }) }) { mut v =>
+            bar(s, ch, mut v)
+            if reveal > 0.02 && h > ch + 50.0 { panel(s, reveal, mut v) }
+        }
+        v.on_input { move ev =>
+            match ev.kind {
+                .Move => if hovering { ui.Reply.Pass } else { ui.Reply.Send(Msg.Hover(true)) }
+                .Leave => ui.Reply.Send(Msg.Hover(false))
+                _ => ui.Reply.Pass
+            }
+        }
+    }
+}
+
+/// Three bars that dance while music plays.
+priv fn eq(s: Island, mut v: ui.View<Msg>) {
+    let ink = v.style(ui.Style { radius: 1.0, bg: .Some(c(BLOOD, 1.0)) })
+    v.row("eq", ui.Box { w: .Hug, h: .Fixed { pt: 12.0 }, gap: 2.0, align: .End }) { mut v =>
+        for i in 0..3u64 {
+            let lvl = if s.music.playing { 0.35 + 0.65 * ((s.ticks * 7 + i * 5) % 9).to_f32() / 8.0 } else { 0.25 }
+            v.rect("e${i}", ui.Box { w: .Fixed { pt: 2.5 }, h: .Fixed { pt: 12.0 * lvl }, style: ink })
+        }
+    }
+}
+
+/// The strip beside the notch: a blood drop and music on the left, load on the right.
+priv fn bar(s: Island, ch: f32, mut v: ui.View<Msg>) {
+    let load = mono(11.5, if s.cpu > 0.8 { BLOOD } else { WHITE }, mut v)
+    v.row("bar", ui.Box { h: .Fixed { pt: ch }, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+        v.on_click(Msg.Toggle)
+        v.row("left", ui.Box { w: .Fixed { pt: EAR - 18.0 }, align: .Center, gap: 6.0 }) { mut v =>
+            v.image("drop", ui.Size { w: 16.0, h: 16.0 }, s.tex_drop)
+            if s.music.ok { eq(s, mut v) }
+        }
+        v.space()
+        v.row("right", ui.Box { w: .Fixed { pt: EAR - 18.0 }, align: .Center, justify: .End, gap: 4.0 }) { mut v =>
+            if !s.ports.is_empty() {
+                v.text("np", "${s.ports.len()}", mono(10.5, BLOOD, mut v))
+                v.text("sep", "·", mono(10.5, GRAY, mut v))
+            }
+            v.text("cpu", pct(s.cpu), load)
+        }
+    }
+}
+
+priv fn panel(s: Island, reveal: f32, mut v: ui.View<Msg>) {
+    let inner = open_w(s.screen) - 24.0
+    v.col("panel", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 2.0, bottom: 14.0 }, style: v.style(ui.Style { opacity: reveal }) }) { mut v =>
+        hero(s, inner, mut v)
+        if s.music.ok { music(s, inner, mut v) }
+        ports(s, mut v)
+        v.row("foot", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            v.text("az", if s.az.is_empty() { "az ▸ not logged in" } else { "az ▸ ${clip(s.az, 34)}" }, mono(10.0, GRAY, mut v))
+            v.space()
+            v.text("q", "⌥space", mono(10.0, 0x55555au32, mut v))
+            ui.kit.icon_button(mut v, "quit", "Quit Dev Island", "power", .Sm, .Ghost, .Dark, Msg.Quit)
+        }
+    }
+}
+
+/// Live blood texture with the clock and machine load written over it.
+priv fn hero(s: Island, w: f32, mut v: ui.View<Msg>) {
+    let h = HERO_H.to_f32() * w / HERO_W.to_f32()
+    v.stack("hero", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style {
+        radius: 12.0, clip_children: true, border_w: 1.0, border: .Some(c(LINE, 1.0))
+    }) }) { mut v =>
+        v.image("tex", ui.Size { w, h }, s.tex_hero)
+        v.row("over", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            v.col("l", ui.Box { w: .Hug, gap: 0.0 }) { mut v =>
+                v.text("brand", "blood/island", mono(10.0, PALE, mut v))
+                v.text("clock", s.clock, mono(26.0, WHITE, mut v))
+            }
+            v.space()
+            v.col("r", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+                v.text("cpu", "cpu ${pct(s.cpu)}", mono(11.0, WHITE, mut v))
+                if s.mem_total > 0 { v.text("mem", "mem ${gb(s.mem_used)}/${gb(s.mem_total)}G", mono(11.0, WHITE, mut v)) }
+            }
+        }
+    }
+}
+
+priv fn music(s: Island, w: f32, mut v: ui.View<Msg>) {
+    let m = s.music
+    let frac = if m.dur_s > 0 { std.f32.clamp(m.pos_s.to_f32() / m.dur_s.to_f32(), 0.0, 1.0) } else { 0.0 }
+    v.col("music", ui.Box { gap: 6.0 }) { mut v =>
+        v.row("m", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.col("t", ui.Box { gap: 1.0 }) { mut v =>
+                v.text("track", clip(m.track, 34), mono(12.0, WHITE, mut v))
+                v.text("artist", "${clip(m.artist, 26)}  ${mss(m.pos_s)}/${mss(m.dur_s)}", mono(10.0, GRAY, mut v))
+            }
+            ui.kit.icon_button(mut v, "prev", "Previous", "backward.fill", .Sm, .Ghost, .Dark, Msg.Music(0))
+            ui.kit.icon_button(mut v, "pp", if m.playing { "Pause" } else { "Play" }, if m.playing { "pause.fill" } else { "play.fill" }, .Sm, .Primary, .Dark, Msg.Music(1))
+            ui.kit.icon_button(mut v, "next", "Next", "forward.fill", .Sm, .Ghost, .Dark, Msg.Music(2))
+        }
+        v.row("prog", ui.Box { h: .Fixed { pt: 2.0 }, style: v.style(ui.Style { bg: .Some(c(LINE, 1.0)) }) }) { mut v =>
+            v.rect("fill", ui.Box { w: .Fixed { pt: w * frac }, h: .Fill, style: v.style(ui.Style { bg: .Some(c(BLOOD, 1.0)), animate: true }) })
+        }
+    }
+}
+
+priv fn ports(s: Island, mut v: ui.View<Msg>) {
+    let row = v.style(ui.Style {
+        radius: 7.0, pad: ui.Insets.xy(6.0, 3.0)
+        hover_bg: .Some(c(WHITE, 0.06)), pressed_bg: .Some(c(WHITE, 0.10))
+    })
+    v.col("ports", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+        v.row("h", ui.Box { align: .Center }) { mut v =>
+            v.text("t", "open ports", mono(10.0, GRAY, mut v))
+            v.space()
+            v.text("n", "${s.ports.len()}", mono(10.0, BLOOD, mut v))
+        }
+        if s.ports.is_empty() { v.text("none", "nothing listening", mono(11.0, GRAY, mut v)) }
+        v.scroll("list", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
+            for i in 0..s.ports.len() {
+                let p = s.ports[i]
+                let armed = s.armed == p.pid && p.pid != 0
+                v.row_ix(i, ui.Box { align: .Center, gap: 8.0, style: row }) { mut v =>
+                    v.row("go", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                        v.on_click(Msg.OpenPort(p.port))
+                        v.text("p", ":${p.port}", mono(12.0, PALE, mut v))
+                        v.text("c", clip(p.cmd, 16), mono(11.5, if is_background(p.cmd) { GRAY } else { WHITE }, mut v))
+                        v.text("pid", "${p.pid}", mono(10.0, 0x5f5f63u32, mut v))
+                        if p.host != "*" { v.text("h", clip(p.host, 10), mono(10.0, 0x5f5f63u32, mut v)) }
+                    }
+                    if armed {
+                        ui.kit.button(mut v, "k", "kill?", ui.kit.ButtonStyle { kind: .Danger, size: .Sm }, .Dark, Msg.Kill(p.pid))
+                    } else {
+                        ui.kit.icon_button(mut v, "k", "Stop process", "xmark", .Sm, .Ghost, .Dark, Msg.Kill(p.pid))
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,99 @@
+/// Blood, drawn the way blood-lang.org draws it: glossy red metaballs on black with a sprinkle
+/// of stars, shaded from the top left and ordered-dithered so it reads as stippled ink.
+/// Rendered small and shown at twice the size for the pixel grain.
+namespace dev_island
+
+pub const HERO_W: u64 = 208
+pub const HERO_H: u64 = 36
+pub const DROP_N: u64 = 24
+
+priv const BAYER: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+
+/// One metaball: centre and radius in texels.
+@derive(Copy) pub struct Blob { x: f32, y: f32, r: f32 }
+
+priv fn field(blobs: [Blob], x: f32, y: f32) -> f32 {
+    let f: f32 = 0.0
+    for b in blobs {
+        let dx = x - b.x
+        let dy = y - b.y
+        f += b.r * b.r / (dx * dx + dy * dy + 0.5)
+    }
+    f
+}
+
+/// Stable per-texel noise in `0..256`.
+priv fn hash(x: u64, y: u64) -> u64 {
+    let h = (x * 374761393 + y * 668265263) % 4294967296
+    let m = (h ^ (h >> 13)) * 1274126177 % 4294967296
+    (m ^ (m >> 16)) % 256
+}
+
+priv fn dither(v: f32, t: u8) -> u8 {
+    // 6 levels per channel; the Bayer threshold picks between neighbours.
+    let step: f32 = 51.0
+    let x = std.f32.clamp(v, 0.0, 255.0)
+    let base = (x / step).to_u64()
+    let frac = (x - base.to_f32() * step) / step
+    let up = frac * 16.0 > t.to_f32() + 0.5
+    let lvl = std.num.min<u64>(base + (if up { 1 } else { 0 }), 5)
+    (lvl * 51).to_u8()
+}
+
+/// Writes `w` x `h` RGBA texels of `blobs` into `px` (cleared first). About `stars` texels in
+/// 256 of the background are stars (0 for none); `twinkle` shifts which are lit.
+pub fn blood(mut px: Vec<u8>, w: u64, h: u64, blobs: [Blob], stars: u64, twinkle: u64) {
+    px.clear()
+    for y in 0..h {
+        let fy = y.to_f32()
+        for x in 0..w {
+            let fx = x.to_f32()
+            let f = field(blobs, fx, fy)
+            let t = BAYER[(y % 4) * 4 + x % 4]
+            if f > 1.0 {
+                let gx = field(blobs, fx + 1.0, fy) - field(blobs, fx - 1.0, fy)
+                let gy = field(blobs, fx, fy + 1.0) - field(blobs, fx, fy - 1.0)
+                // The field rises toward a blob's centre, so its gradient points inward; light
+                // from the top left brightens surfaces facing up-left.
+                let facing = std.f32.clamp(0.5 + (gx * 0.55 + gy * 0.75) * 0.35, 0.0, 1.0)
+                let depth = std.f32.clamp((f - 1.0) * 1.6, 0.0, 1.0)
+                let shade = 0.25 + 0.75 * facing * (0.45 + 0.55 * depth)
+                let spec = std.f32.clamp((facing - 0.82) * 6.0, 0.0, 1.0) * depth
+                let r = 70.0 + 175.0 * shade + 60.0 * spec
+                let g = 4.0 + 20.0 * shade + 190.0 * spec
+                let b = 14.0 + 40.0 * shade + 190.0 * spec
+                px.push(dither(r, t))
+                px.push(dither(g, t))
+                px.push(dither(b, t))
+            } else {
+                // A dark red halo just outside the surface, then black with stars.
+                let glow = std.f32.clamp((f - 0.6) * 2.5, 0.0, 1.0)
+                let n = hash(x, y)
+                let star = n < stars && (hash(x + twinkle, y) % 5 != 0)
+                let sv: f32 = if star { 120.0 + (hash(y, x) % 120).to_f32() } else { 0.0 }
+                px.push(dither(70.0 * glow + sv, t))
+                px.push(dither(sv, t))
+                px.push(dither(10.0 * glow + sv, t))
+            }
+            px.push(255u8)
+        }
+    }
+}
+
+/// Four blobs drifting and merging across the hero strip at `phase`.
+pub fn hero_blobs(phase: f32) -> Vec<Blob> {
+    let w = HERO_W.to_f32()
+    let h = HERO_H.to_f32()
+    [
+        Blob { x: w * (0.30 + 0.20 * std.f32.sin(phase * 0.50)), y: h * (0.55 + 0.20 * std.f32.sin(phase * 0.90 + 1.0)), r: 9.5 },
+        Blob { x: w * (0.55 + 0.25 * std.f32.sin(phase * 0.37 + 2.0)), y: h * (0.45 + 0.25 * std.f32.sin(phase * 0.70)), r: 8.0 },
+        Blob { x: w * (0.72 + 0.18 * std.f32.sin(phase * 0.61 + 4.0)), y: h * (0.50 + 0.22 * std.f32.sin(phase * 0.53 + 2.5)), r: 6.5 },
+        Blob { x: w * (0.15 + 0.10 * std.f32.sin(phase * 0.83 + 5.0)), y: h * (0.40 + 0.30 * std.f32.sin(phase * 0.47 + 3.0)), r: 3.0 },
+    ]
+}
+
+/// A single drop for the closed island's ear.
+pub fn drop_blobs() -> Vec<Blob> {
+    let c = DROP_N.to_f32() * 0.5
+    [Blob { x: c, y: c + 1.5, r: 6.8 }, Blob { x: c, y: c - 4.5, r: 3.4 }]
+}

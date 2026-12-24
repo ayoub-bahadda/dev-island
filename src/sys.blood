@@ -1,0 +1,100 @@
+/// Dev Island's I/O: machine counters and window placement through `native/`, and the slower
+/// probes (lsof, Spotify) run in the background so the island never stalls waiting on them.
+namespace dev_island
+
+pub extern service IslandSys {
+    fn cpu_ticks(mut out: [u64]) -> i32 = "island_cpu_ticks"
+    fn mem(mut out: [u64]) -> i32 = "island_mem"
+    fn place(x: f64, y: f64, w: f64, h: f64) -> i32 = "island_place"
+    fn main_screen(mut out: [f64]) -> i32 = "island_main_screen"
+}
+
+priv fn read_u64s(mem: bool, cap: u64) -> Vec<u64> needs { IslandSys } {
+    let b: buf<u64> = std.buf.filled<u64>(cap, 0u64)
+    let n = {
+        let sl: [u64] = std.buf.slice_mut<u64>(mut b, 0u64, cap)
+        if mem { IslandSys.mem(mut sl) } else { IslandSys.cpu_ticks(mut sl) }
+    }
+    let out: Vec<u64> = []
+    if n <= 0 { return out }
+    for i in 0..n.to_u64() { out.push(b.get(i)) }
+    out
+}
+
+pub fn sample(mut s: Island) needs { IslandSys } {
+    let cpu = read_u64s(false, 4)
+    if cpu.len() == 4 {
+        if s.prev_cpu.len() == 4 { s.cpu = busy(s.prev_cpu.view_of(), cpu.view_of()) }
+        s.prev_cpu = cpu
+    }
+    let mem = read_u64s(true, 2)
+    if mem.len() == 2 {
+        s.mem_total = mem[0]
+        s.mem_used = mem[1]
+    }
+}
+
+/// The menu-bar screen, or `.None` when AppKit has no screens.
+pub fn main_screen() -> Option<Screen> needs { IslandSys } {
+    let b: buf<f64> = std.buf.filled<f64>(7u64, 0.0)
+    let n = {
+        let sl: [f64] = std.buf.slice_mut<f64>(mut b, 0u64, 7u64)
+        IslandSys.main_screen(mut sl)
+    }
+    if n != 7 { return .None }
+    .Some(Screen {
+        x: b.get(0).to_f32(), y: b.get(1).to_f32(), w: b.get(2).to_f32(), h: b.get(3).to_f32()
+        top: b.get(4).to_f32(), notch_w: b.get(5).to_f32(), mid: b.get(6).to_f32(), known: true
+    })
+}
+
+/// Hangs the window from the top centre at its current size.
+pub fn place(s: Island) -> bool needs { IslandSys } {
+    let w = if s.big { open_w(s.screen) } else { closed_w(s.screen) }
+    let h = if s.big { open_h(s.screen) } else { closed_h(s.screen) }
+    let (x, y) = origin_for(s.screen, w, h)
+    IslandSys.place(x.to_f64(), y.to_f64(), w.to_f64(), h.to_f64()) == 1
+}
+
+/// Runs `argv` and waits; for quick commands (`open`, `kill`).
+pub fn run_now(argv: [str]) needs { std.sys.Process, std.sys.Stdio } {
+    let cmd = std.sys.command(argv[0])
+    for i in 1..argv.len() { cmd.args.push(argv[i].clone()) }
+    cmd.timeout_ns = 3000000000
+    try {
+        let _ = std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.Nonzero { .. } => std.sys.Stdio.eprintln("dev-island: ${argv[0]} failed")
+        e => std.sys.Stdio.eprintln("dev-island: ${argv[0]}: $e")
+    }
+}
+
+/// Starts `script` under `/bin/sh` in the background, writing its output to `out` when it ends
+/// (via a temp file and rename, so a reader never sees half of it). Returns at once.
+pub fn spawn_bg(script: str, out: str) needs { std.sys.Process, std.sys.Stdio } {
+    run_now(["/bin/sh", "-c", "( ${script} ) >'${out}.tmp' 2>/dev/null </dev/null && mv -f '${out}.tmp' '${out}' &"])
+}
+
+/// The output a background probe last finished writing (`""` before the first run).
+pub fn read_result(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    if !(std.sys.Fs.exists(path) ?? false) { return "" }
+    std.sys.Fs.read_text(path) catch {
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("dev-island: ${path} is not UTF-8")
+            ""
+        }
+        e => {
+            std.sys.Stdio.eprintln("dev-island: $e")
+            ""
+        }
+    }
+}
+
+pub const PORTS_SCRIPT: str = "lsof -nP -iTCP -sTCP:LISTEN -Fpcn"
+
+/// Asks Spotify for its state without launching it.
+pub const MUSIC_SCRIPT: str = "osascript -e 'if application \"Spotify\" is running then tell application \"Spotify\" to return (player state as string) & \"|\" & name of current track & \"|\" & artist of current track & \"|\" & (player position as string) & \"|\" & (duration of current track as string)'"
+
+pub fn music_command(cmd: str) -> str {
+    "osascript -e 'if application \"Spotify\" is running then tell application \"Spotify\" to ${cmd}'"
+}

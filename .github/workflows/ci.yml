@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # Blood ships macOS builds for Apple Silicon only (macOS 15+).
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood
+        run: |
+          version=$(sed -n 's/^ *toolchain: "\(.*\)"/\1/p' package.blood)
+          curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v${version}/tools/install/install.sh
+          sh install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Blood packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/blood/pkgs
+          key: blood-pkgs-${{ hashFiles('package.lock') }}
+
+      - name: Fetch dependencies
+        run: blood pkg fetch
+
+      - name: Type and ownership check
+        run: make check
+
+      - name: Lint
+        run: make lint
+
+      - name: Tests
+        run: make test
+
+      - name: Build app
+        run: make dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dev-island-macos-arm64
+          path: build/*.zip
+          if-no-files-found: error

@@ -1,0 +1,14 @@
+name: Feature request
+description: Something you'd like the island to show or do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What would you use it for in your day?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How do you imagine it?

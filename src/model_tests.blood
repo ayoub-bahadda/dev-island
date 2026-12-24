@@ -1,0 +1,100 @@
+namespace dev_island
+
+test "lsof: every open port once, your servers before desktop listeners" {
+    let out = "p502\ncSpotify\nn127.0.0.1:7768\np501\ncControlCenter\nf9\nn*:5000\np900\ncnode\nf23\nn*:5173\nf24\nn[::1]:5173\np901\ncpostgres\nf7\nn127.0.0.1:5432\n"
+    let ports = parse_lsof(out)
+    assert ports.len() == 4
+    assert ports[0].port == 5173 && ports[0].cmd == "node" && ports[0].pid == 900 && ports[0].host == "*"
+    assert ports[1].port == 5432 && ports[1].host == "127.0.0.1"
+    assert ports[2].port == 5000 && ports[2].cmd == "ControlCenter"
+    assert ports[3].port == 7768 && ports[3].pid == 502
+    assert parse_lsof("").is_empty()
+}
+
+test "spotify answer, with either decimal separator" {
+    let m = parse_music("playing|Vida|Draganov|7,975999832153|125736\n")
+    assert m.ok && m.playing && m.track == "Vida" && m.artist == "Draganov"
+    assert m.pos_s == 7 && m.dur_s == 125
+    let p = parse_music("paused|A|B|61.5|200000")
+    assert p.ok && !p.playing && p.pos_s == 61
+    assert !parse_music("").ok
+    assert !parse_music("execution error: Not authorized").ok
+}
+
+test "azure default subscription" {
+    let text = "\u{feff}{\"subscriptions\": [{\"id\": \"a\", \"name\": \"Sandbox\", \"isDefault\": false}, {\"id\": \"b\", \"name\": \"Prod Data\", \"isDefault\": true}]}"
+    assert parse_az(text) == "Prod Data"
+    assert parse_az("{\"subscriptions\": []}") == ""
+}
+
+test "cpu busy share from tick deltas" {
+    let a: Vec<u64> = [100, 50, 800, 0]
+    let b: Vec<u64> = [160, 70, 820, 0]
+    assert busy(a.view_of(), b.view_of()) == 0.8
+    assert busy(a.view_of(), a.view_of()) == 0.0
+}
+
+test "island wraps the notch and stays small" {
+    let sc = Screen { x: 0.0, y: 0.0, w: 1512.0, h: 982.0, top: 32.0, notch_w: 185.0, mid: 757.5, known: true }
+    assert closed_w(sc) == 341.0 && closed_h(sc) == 32.0
+    let (x, y) = origin_for(sc, closed_w(sc), closed_h(sc))
+    // Centred on the notch, top edge on the screen's top.
+    assert x + closed_w(sc) * 0.5 == 757.5 && y + 32.0 == 982.0
+    assert open_w(sc) == OPEN_W && open_h(sc) == 32.0 + PANEL_H
+    let ext = Screen { x: -77.0, y: 982.0, w: 1920.0, h: 1080.0, top: 25.0, known: true }
+    let (ex, ey) = origin_for(ext, open_w(ext), open_h(ext))
+    assert ex == -77.0 + (1920.0 - OPEN_W) * 0.5 && ey == 982.0 + 1080.0 - open_h(ext)
+}
+
+test "kill needs a second press on the same pid" {
+    let s = Island {}
+    let cmds = ui.Cmds<Msg>.new()
+    update(mut s, Msg.Kill(42), mut cmds)
+    assert s.armed == 42 && s.fx.kill_pid == 0
+    update(mut s, Msg.Kill(7), mut cmds)
+    assert s.armed == 7 && s.fx.kill_pid == 0
+    update(mut s, Msg.Kill(7), mut cmds)
+    assert s.fx.kill_pid == 7 && s.armed == 0
+}
+
+test "hover opens unpinned, click pins, a stale close is ignored" {
+    let s = Island {}
+    let cmds = ui.Cmds<Msg>.new()
+    update(mut s, Msg.Hover(true), mut cmds)
+    update(mut s, Msg.MaybeOpen(s.gen), mut cmds)
+    assert s.open && s.big && !s.pinned
+    let g = s.gen
+    update(mut s, Msg.Toggle, mut cmds)
+    assert s.open && s.pinned
+    update(mut s, Msg.Hover(false), mut cmds)
+    update(mut s, Msg.MaybeClose(g), mut cmds)
+    assert s.open
+    update(mut s, Msg.Toggle, mut cmds)
+    assert !s.open && s.big
+    update(mut s, Msg.Shrink(s.gen), mut cmds)
+    assert !s.big
+}
+
+test "blood texture has the requested size and opaque texels" {
+    let px: Vec<u8> = []
+    blood(mut px, HERO_W, HERO_H, hero_blobs(1.0).view_of(), 3, 0)
+    assert px.len() == HERO_W * HERO_H * 4
+    assert px[3] == 255u8
+    // Some texels are blood-red, some are black background.
+    let red: u64 = 0
+    let dark: u64 = 0
+    for i in 0..(HERO_W * HERO_H) {
+        let r = px[i * 4]
+        let g = px[i * 4 + 1]
+        if r >= 153u8 && g <= 102u8 { red += 1 }
+        if r <= 51u8 && g <= 51u8 { dark += 1 }
+    }
+    assert red > 100 && dark > 1000
+}
+
+test "text helpers" {
+    assert clip("Long Track Name (Remix)", 10) == "Long Track…"
+    assert mss(125) == "2:05"
+    assert pct(0.374) == "37%"
+    assert gb(14173392076) == "13.2"
+}

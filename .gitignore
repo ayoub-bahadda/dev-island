@@ -1,0 +1,8 @@
+# Blood store and fetched packages
+.blood/
+# Build output
+/build/
+/dev_island
+*.o
+# macOS
+.DS_Store

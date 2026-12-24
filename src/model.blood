@@ -1,0 +1,296 @@
+/// Dev Island state and its pure rules: geometry around the notch, open ports, Spotify, the
+/// Azure context and the open/close behaviour. `main.blood` and `sys.blood` do all I/O.
+namespace dev_island
+
+/// Width of each ear beside the notch when closed.
+pub const EAR: f32 = 78.0
+pub const OPEN_W: f32 = 440.0
+/// Height of the open panel below the menu-bar strip.
+pub const PANEL_H: f32 = 268.0
+
+@derive(Copy, Eq) pub enum Win { Island }
+
+/// The menu-bar screen, in macOS points (origin bottom-left).
+@derive(Copy, Eq) pub struct Screen {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    w: f32 = 0.0
+    h: f32 = 0.0
+    /// Height of the menu bar / notch strip.
+    top: f32 = 32.0
+    /// Width of the camera housing; 0 without a notch.
+    notch_w: f32 = 0.0
+    /// Centre x of the notch (or the screen when there is none); 0 means the screen centre.
+    mid: f32 = 0.0
+    known: bool = false
+}
+
+@derive(Eq) pub struct Port {
+    port: u64
+    cmd: str
+    pid: u64
+    /// `*`, `127.0.0.1`, `[::1]`… as lsof prints the listening address.
+    host: str
+}
+
+@derive(Eq) pub struct Music {
+    /// Spotify is running and answered.
+    ok: bool = false
+    playing: bool = false
+    track: str = ""
+    artist: str = ""
+    pos_s: u64 = 0
+    dur_s: u64 = 0
+}
+
+@derive(Copy, Eq) pub enum Msg {
+    Tick
+    Anim
+    Toggle
+    Hover(bool)
+    MaybeOpen(u64)
+    MaybeClose(u64)
+    Shrink(u64)
+    OpenPort(u64)
+    /// First press arms, second press on the same pid kills it.
+    Kill(u64)
+    /// 0 previous, 1 play/pause, 2 next.
+    Music(u64)
+    Quit
+}
+
+/// I/O `update` asks the run loop for.
+pub struct Fx {
+    tick: bool = false
+    anim: bool = false
+    open_url: str = ""
+    kill_pid: u64 = 0
+    /// AppleScript Spotify command to send (`""` none).
+    music_cmd: str = ""
+    refresh: bool = false
+}
+
+pub struct Island {
+    screen: Screen = Screen {}
+    open: bool = false
+    /// Opened by click or hotkey: stays open when the pointer leaves.
+    pinned: bool = false
+    hover: bool = false
+    /// The window is at the open size. It grows at once on open and shrinks after the close
+    /// animation, so the shape has room to spring.
+    big: bool = false
+    /// Bumped on each open/close so stale delayed messages are ignored.
+    gen: u64 = 0
+
+    now_ns: u64 = 0
+    ticks: u64 = 0
+    clock: str = "--:--"
+    phase: f32 = 0.0
+
+    cpu: f32 = 0.0
+    prev_cpu: Vec<u64> = []
+    mem_total: u64 = 0
+    mem_used: u64 = 0
+
+    ports: Vec<Port> = []
+    /// Pid waiting for a second press to be killed (0 none).
+    armed: u64 = 0
+    music: Music = Music {}
+    az: str = ""
+
+    tex_hero: ui.ImageId = ui.ImageId.none()
+    tex_drop: ui.ImageId = ui.ImageId.none()
+    fx: Fx = Fx {}
+}
+
+// ---------- geometry ----------
+
+pub fn closed_w(sc: Screen) -> f32 {
+    if sc.notch_w > 0.0 { sc.notch_w + 2.0 * EAR } else { 2.0 * EAR + 90.0 }
+}
+
+pub fn closed_h(sc: Screen) -> f32 { std.f32.max(sc.top, 26.0) }
+
+pub fn open_w(sc: Screen) -> f32 { std.f32.max(closed_w(sc), OPEN_W) }
+
+pub fn open_h(sc: Screen) -> f32 { closed_h(sc) + PANEL_H }
+
+/// Bottom-left origin that hangs a `w` x `h` window from the top of the screen, centred on the
+/// notch, kept on screen.
+pub fn origin_for(sc: Screen, w: f32, h: f32) -> (f32, f32) {
+    let mid = if sc.mid > 0.0 || sc.mid < 0.0 { sc.mid } else { sc.x + sc.w * 0.5 }
+    let x = std.f32.clamp(mid - w * 0.5, sc.x, std.f32.max(sc.x + sc.w - w, sc.x))
+    (x, sc.y + sc.h - h)
+}
+
+// ---------- counters ----------
+
+/// Busy share `0..=1` between two `[user, system, idle, nice]` tick readings.
+pub fn busy(prev: [u64], cur: [u64]) -> f32 {
+    if prev.len() < 4 || cur.len() < 4 { return 0.0 }
+    let d: Vec<u64> = []
+    for i in 0..4u64 { d.push(if cur[i] >= prev[i] { cur[i] - prev[i] } else { 0 }) }
+    let total = d[0] + d[1] + d[2] + d[3]
+    if total == 0 { return 0.0 }
+    (d[0] + d[1] + d[3]).to_f32() / total.to_f32()
+}
+
+pub fn one_dp(x: f32) -> str {
+    let tenths = (x * 10.0 + 0.5).to_u64()
+    "${tenths / 10}.${tenths % 10}"
+}
+
+pub fn gb(b: u64) -> str { one_dp(b.to_f32() / 1073741824.0) }
+
+pub fn pct(x: f32) -> str { "${(std.f32.clamp(x, 0.0, 1.0) * 100.0 + 0.5).to_u64()}%" }
+
+// ---------- text ----------
+
+pub fn two(n: u64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+
+pub fn mss(s: u64) -> str { "${s / 60}:${two(s % 60)}" }
+
+/// `s` cut to at most `n` bytes on a character boundary, with an ellipsis when cut.
+pub fn clip(s: str, n: u64) -> str {
+    if s.len() <= n { return s.clone() }
+    "${s[0..s.floor_char_boundary(n)]}…"
+}
+
+// ---------- parsing ----------
+
+priv fn num(v: str) -> u64 { std.num.parse_u64(v.trim()) ?? 0 }
+
+/// Leading whole number of `v` (`"7,97"` and `"7.97"` both give 7).
+priv fn lead_num(v: str) -> u64 {
+    let t = v.trim()
+    let end: u64 = 0
+    while end < t.len() && t.byte(end) >= 48u8 && t.byte(end) <= 57u8 { end += 1 }
+    num(t[0..end].clone())
+}
+
+/// macOS and desktop apps that always listen; listed after your own servers.
+priv const BACKGROUND_CMDS: [str; 12] = [
+    "ControlCe", "rapportd", "sharingd", "Spotify", "Electron", "Code Helper", "Google", "Dropbox",
+    "Microsoft", "Slack", "Discord", "OneDrive",
+]
+
+pub fn is_background(cmd: str) -> bool {
+    for p in BACKGROUND_CMDS { if cmd.starts_with(p) { return true } }
+    false
+}
+
+/// Listening TCP ports from `lsof -nP -iTCP -sTCP:LISTEN -Fpcn`: one entry per port, your own
+/// servers first, then desktop/system listeners, each by port.
+pub fn parse_lsof(text: str) -> Vec<Port> {
+    let out: Vec<Port> = []
+    let cmd: str = ""
+    let pid: u64 = 0
+    for line in text.lines() {
+        if line.starts_with("p") {
+            pid = num(line[1..line.len()].clone())
+        } else if line.starts_with("c") {
+            cmd = line[1..line.len()].clone()
+        } else if line.starts_with("n") {
+            let colon = line.rfind(":") ?? std.u64.MAX
+            if colon == std.u64.MAX || colon < 1 { continue }
+            let port = num(line[colon + 1..line.len()].clone())
+            if port == 0 { continue }
+            let seen = for p in out { if p.port == port { break true } } else { false }
+            if !seen { out.push(Port { port, cmd: cmd.clone(), pid, host: line[1..colon].clone() }) }
+        }
+    }
+    out.sort_by { a, b =>
+        let ka = is_background(a.cmd)
+        let kb = is_background(b.cmd)
+        if ka == kb { a.port.cmp(b.port) } else if ka { Ordering.Greater } else { Ordering.Less }
+    }
+    out
+}
+
+/// Reads `state|track|artist|position_s|duration_ms` from the Spotify AppleScript query;
+/// anything else (Spotify closed, permission denied) means no music.
+pub fn parse_music(text: str) -> Music {
+    let parts = text.trim().split("|")
+    if parts.len() < 5 { return Music {} }
+    Music {
+        ok: true
+        playing: parts[0] == "playing"
+        track: parts[1].clone()
+        artist: parts[2].clone()
+        pos_s: lead_num(parts[3].clone())
+        dur_s: lead_num(parts[4].clone()) / 1000
+    }
+}
+
+/// The default subscription's name in `~/.azure/azureProfile.json` (`""` when none).
+pub fn parse_az(text: str) -> str {
+    for chunk in text.split("{\"id\"") {
+        if !chunk.contains("\"isDefault\": true") { continue }
+        let key = "\"name\": \""
+        let at = chunk.find(key) ?? std.u64.MAX
+        if at == std.u64.MAX { continue }
+        let rest = chunk[at + key.len()..chunk.len()].clone()
+        let end = rest.find("\"") ?? rest.len()
+        return rest[0..end].clone()
+    }
+    ""
+}
+
+// ---------- update ----------
+
+priv fn open_now(mut s: Island, pinned: bool) {
+    s.gen += 1
+    s.open = true
+    s.big = true
+    s.pinned = pinned
+    s.fx.refresh = true
+}
+
+priv fn close_now(mut s: Island, mut cmds: ui.Cmds<Msg>) {
+    s.gen += 1
+    s.open = false
+    s.pinned = false
+    s.armed = 0
+    cmds.after(std.time.millis(420), Msg.Shrink(s.gen))
+}
+
+pub fn update(mut s: Island, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Tick => s.fx.tick = true
+        .Anim => {
+            s.phase += 0.07
+            if s.phase > 6283.0 { s.phase = 0.0 }
+            s.fx.anim = true
+        }
+        .Toggle => {
+            if s.open && s.pinned { close_now(mut s, mut cmds) } else { open_now(mut s, true) }
+        }
+        .Hover(inside) => {
+            if inside == s.hover { return }
+            s.hover = inside
+            if inside && !s.open {
+                cmds.after(std.time.millis(200), Msg.MaybeOpen(s.gen))
+            } else if !inside && s.open && !s.pinned {
+                cmds.after(std.time.millis(450), Msg.MaybeClose(s.gen))
+            }
+        }
+        .MaybeOpen(g) => { if g == s.gen && s.hover && !s.open { open_now(mut s, false) } }
+        .MaybeClose(g) => { if g == s.gen && !s.hover && !s.pinned && s.open { close_now(mut s, mut cmds) } }
+        .Shrink(g) => { if g == s.gen && !s.open { s.big = false } }
+        .OpenPort(p) => s.fx.open_url = "http://localhost:${p}"
+        .Kill(pid) => {
+            if pid == 0 { return }
+            if s.armed == pid {
+                s.fx.kill_pid = pid
+                s.armed = 0
+            } else {
+                s.armed = pid
+            }
+        }
+        .Music(a) => {
+            s.fx.music_cmd = if a == 0 { "previous track" } else if a == 2 { "next track" } else { "playpause" }
+            if a == 1 { s.music.playing = !s.music.playing }
+        }
+        .Quit => cmds.quit()
+    }
+}

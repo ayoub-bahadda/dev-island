@@ -1,0 +1,160 @@
+/// Dev Island: a Dynamic-Island-style HUD wrapped around the notch, drawn in Blood's own look.
+///
+/// Hover it or press ⌥Space to open; click the strip to keep it open. Inside: Spotify, every
+/// open TCP port (click to open it in the browser, ✕ twice to stop the process), machine load
+/// and the active Azure subscription.
+/// `dev-island --docs DIR` renders the README images (see `docs.blood`).
+namespace dev_island
+
+priv const HOTKEY_ID: u32 = 1u32
+/// macOS virtual key code for Space.
+priv const KEY_SPACE: u32 = 49u32
+
+fn shell(s: Island, mut sh: ui.app.Shell<Win, Msg>) {
+    let sc = s.screen
+    let w = if s.big { open_w(sc) } else { closed_w(sc) }
+    let h = if s.big { open_h(sc) } else { closed_h(sc) }
+    // Position is set by `place` (see native/place_mac.m), not by the runner.
+    sh.window_with(Win.Island, "Dev Island", ui.app.WindowSpec {
+        kind: .OverlayHud { size: ui.app.Size.new(w, h), visible: sc.known }
+    })
+    sh.every("tick", std.time.seconds(1), Msg.Tick)
+    if s.big { sh.every("anim", std.time.millis(80), Msg.Anim) }
+}
+
+priv fn job_dir() -> str needs { std.sys.Env } {
+    let tmp = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    if tmp.ends_with("/") { "${tmp}dev-island" } else { "${tmp}/dev-island" }
+}
+
+priv fn on_tick(mut s: Island, dir: str) needs { std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Fs, IslandSys } {
+    s.ticks += 1
+    let wall = std.sys.Clock.wall()
+    let dt = std.time.local(wall) catch { std.sys.IoError { .. } => std.time.utc(wall) }
+    s.clock = "${two(dt.time.hour.to_u64())}:${two(dt.time.minute.to_u64())}"
+    sample(mut s)
+
+    // Pick up what the background probes finished, then start the next ones.
+    s.ports = parse_lsof(read_result("${dir}/ports"))
+    s.music = parse_music(read_result("${dir}/music"))
+    if s.music.ok && s.music.playing && s.ticks % 2 == 1 { s.music.pos_s += 1 }
+    let fast = s.open || s.fx.refresh
+    if s.fx.refresh || s.ticks % (if fast { 3u64 } else { 10u64 }) == 1 { spawn_bg(PORTS_SCRIPT, "${dir}/ports") }
+    if s.fx.refresh || s.ticks % (if fast { 2u64 } else { 10u64 }) == 1 { spawn_bg(MUSIC_SCRIPT, "${dir}/music") }
+    s.fx.refresh = false
+}
+
+priv fn read_az() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    parse_az(read_result("${home}/.azure/azureProfile.json"))
+}
+
+/// Performs what `update` queued in `s.fx`.
+priv fn effects(mut s: Island, dir: str) needs { std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, IslandSys } {
+    s.now_ns = std.sys.Clock.now()
+    if s.fx.refresh || (s.fx.tick && s.ticks % 30 == 0) { s.az = read_az() }
+    if s.fx.refresh { s.fx.tick = true }
+    if s.fx.tick {
+        s.fx.tick = false
+        on_tick(mut s, dir)
+    }
+    if !s.fx.open_url.is_empty() {
+        run_now(["open", s.fx.open_url.clone()])
+        s.fx.open_url = ""
+    }
+    if s.fx.kill_pid != 0 {
+        run_now(["kill", "${s.fx.kill_pid}"])
+        s.fx.kill_pid = 0
+        spawn_bg(PORTS_SCRIPT, "${dir}/ports")
+    }
+    if !s.fx.music_cmd.is_empty() {
+        spawn_bg("${music_command(s.fx.music_cmd)}; sleep 0.3; ${MUSIC_SCRIPT}", "${dir}/music")
+        s.fx.music_cmd = ""
+    }
+}
+
+/// Uploads `px` into external slot `n`, or as a still image when the renderer has no slots.
+priv fn upload(mut sh: ui.Window, n: u32, px: Vec<u8>, w: u64, h: u64, have: ui.ImageId) -> ui.ImageId needs { ui.WindowHost } {
+    if sh.has_cap(ui.CAP_EXTERNAL_TEX) {
+        if ui.ExternalSlot.new(n) is .Some(sl) {
+            if sh.upload_external(sl, px.view_of(), w, h, ui.PixelOrder.Rgba8) { return ui.ImageId.external(sl) }
+        }
+    }
+    if !have.is_none() { return have }
+    sh.upload_image(px.view_of(), w, h)
+}
+
+pub fn run() -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, IslandSys } {
+    let dir = job_dir()
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("dev-island: can't create ${dir}: $e")
+            return 1u8
+        }
+    }
+    let s = Island {}
+    if main_screen() is .Some(sc) { s.screen = sc }
+    s.fx.refresh = true
+    effects(mut s, dir)
+
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    let ready = false
+    let placed_big = false
+    let hero: Vec<u8> = []
+    let drop: Vec<u8> = []
+    blood(mut drop, DROP_N, DROP_N, drop_blobs().view_of(), 0, 0)
+    while r.next(mut s, shell, draw, { mut st, move m, mut cmds =>
+        update(mut st, move m, mut cmds)
+        effects(mut st, dir)
+    }) {
+        if !r.is_open(Win.Island) { continue }
+        if !ready {
+            let ok = true
+            let hero_id = ui.ImageId.none()
+            let drop_id = ui.ImageId.none()
+            blood(mut hero, HERO_W, HERO_H, hero_blobs(s.phase).view_of(), 3, 0)
+            let _ = r.with_window(Win.Island) { mut sh =>
+                // A HUD, not an app you switch to: no Dock icon, no ⌘Tab entry.
+                let _ = sh.set_dock_icon_visible(false)
+                if !sh.register_hotkey(HOTKEY_ID, KEY_SPACE, ui.Mods { opt: true }) {
+                    std.sys.Stdio.eprintln("dev-island: could not register ⌥Space")
+                }
+                drop_id = upload(mut sh, 2u32, drop, DROP_N, DROP_N, drop_id)
+                hero_id = upload(mut sh, 1u32, hero, HERO_W, HERO_H, hero_id)
+            }
+            s.tex_drop = drop_id
+            s.tex_hero = hero_id
+            ok = place(s)
+            if ok {
+                ready = true
+                placed_big = s.big
+                r.invalidate_all()
+            }
+        } else {
+            if s.big != placed_big {
+                if place(s) { placed_big = s.big }
+            }
+            if s.fx.anim {
+                s.fx.anim = false
+                if s.big {
+                    blood(mut hero, HERO_W, HERO_H, hero_blobs(s.phase).view_of(), 3, s.ticks)
+                    let id = s.tex_hero
+                    let _ = r.with_window(Win.Island) { mut sh => id = upload(mut sh, 1u32, hero, HERO_W, HERO_H, id) }
+                    s.tex_hero = id
+                    r.invalidate(Win.Island)
+                }
+            }
+        }
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host, IslandSys } {
+        let args = std.os.args()
+        if args.len() >= 2 && args[0] == "--docs" { run_docs(args[1]) } else { run() }
+    }
+}
