@@ -7,8 +7,15 @@ pub const EAR: f32 = 78.0
 pub const OPEN_W: f32 = 420.0
 /// Tallest the panel gets below the menu-bar strip; `panel_h` is what each page needs.
 pub const PANEL_H: f32 = 290.0
-/// Agents kept at once; each is its own omp process.
-pub const MAX_AGENTS: u64 = 12
+/// Agents working at once; each is its own omp process.
+pub const MAX_BUSY: u64 = 12
+/// Conversations remembered.
+pub const MAX_AGENTS: u64 = 30
+/// Seconds a finished agent keeps its process for a quick follow-up. Later ones resume it.
+pub const IDLE_SECS: u64 = 120
+/// Height a notice adds below the strip, and how long it stays.
+pub const NOTICE_H: f32 = 34.0
+priv const NOTICE_SECS: u64 = 7
 
 @derive(Copy, Eq) pub enum Win { Island }
 
@@ -110,6 +117,14 @@ pub enum Msg {
     FlipAsk
     OpenAgent(u64)
     Stop(u64)
+    /// Pages through a conversation's exchanges.
+    Older
+    Newer
+    Copy(u64)
+    /// Carries the conversation on in a terminal.
+    Terminal(u64)
+    LoginItem
+    NoticeGone(u64)
     /// Ends the agent's process and drops it from the list.
     Dismiss(u64)
     /// A choice of the question on screen.
@@ -150,13 +165,17 @@ pub struct Fx {
     voice_start: bool = false
     voice_finish: bool = false
     voice_reset: bool = false
-    cue: Option<Cue> = .None
+    sound: bool = false
     refresh: bool = false
     /// Agents to start.
     start: Vec<u64> = []
     send: Vec<Send> = []
     /// Processes to end.
     end: Vec<i32> = []
+    copy: str = ""
+    /// Agent to hand to a terminal (0 none).
+    terminal: u64 = 0
+    login_item: bool = false
     /// The hub is needed.
     hub: bool = false
 }
@@ -178,6 +197,23 @@ pub struct Island {
     next_id: u64 = 1
     /// Agent on the `Agent` page.
     sel: u64 = 0
+    /// Exchanges back from the newest.
+    back: u64 = 0
+    /// Agent whose news shows below the closed strip (0 none).
+    notice: u64 = 0
+    notice_until: u64 = 0
+    /// The notice is on its way out.
+    notice_out: bool = false
+    /// Settings or conversations changed since they were saved.
+    dirty: bool = false
+    closed_ns: u64 = 0
+    home: str = ""
+    /// Start at login: 1 on, 0 off, -1 not available.
+    login_item: i32 = -1
+    /// The user asked macOS for less motion.
+    calm: bool = false
+    /// First press on "quit" while agents work.
+    quitting: bool = false
     hub: Hub = Hub {}
     task: ui.TextField = ui.TextField {}
     reply: ui.TextField = ui.TextField {}
@@ -246,6 +282,12 @@ pub fn closed_h(sc: Screen) -> f32 { std.f32.max(sc.top, 26.0) }
 
 pub fn open_w(sc: Screen) -> f32 { std.f32.max(closed_w(sc), OPEN_W) }
 
+/// Size of the window now.
+pub fn window_size(s: Island) -> (f32, f32) {
+    let sc = s.screen
+    if s.big { (open_w(sc), open_h(sc)) } else if s.notice != 0 { (open_w(sc), closed_h(sc) + NOTICE_H) } else { (closed_w(sc), closed_h(sc)) }
+}
+
 /// The window's height while open: room for the tallest page.
 pub fn open_h(sc: Screen) -> f32 { closed_h(sc) + PANEL_H }
 
@@ -253,7 +295,7 @@ pub fn open_h(sc: Screen) -> f32 { closed_h(sc) + PANEL_H }
 pub fn panel_h(s: Island) -> f32 {
     let foot: f32 = if s.music.ok { 32.0 } else { 0.0 }
     match s.page {
-        .Agents => 128.0 + foot + 42.0 * std.num.min<u64>(s.agents.len(), 3).to_f32()
+        .Agents => 128.0 + foot + (if setup_step(s) != .None { 26.0 } else { 0.0 }) + 42.0 * std.num.min<u64>(s.agents.len(), 3).to_f32()
         .Music => if s.music.ok { 230.0 } else { 90.0 }
         .System => 236.0
         _ => PANEL_H
@@ -266,6 +308,16 @@ pub fn origin_for(sc: Screen, w: f32, h: f32) -> (f32, f32) {
     let mid = if sc.mid > 0.0 || sc.mid < 0.0 { sc.mid } else { sc.x + sc.w * 0.5 }
     let x = std.f32.clamp(mid - w * 0.5, sc.x, std.f32.max(sc.x + sc.w - w, sc.x))
     (x, sc.y + sc.h - h)
+}
+
+/// What stands between the user and a first agent.
+@derive(Copy, Eq) pub enum Setup { None, Install, Connect }
+
+pub fn setup_step(s: Island) -> Setup {
+    if s.hub.missing { return .Install }
+    let on = for p in s.hub.providers { if p.on { break true } } else { false }
+    if !s.hub.providers.is_empty() && !on && s.hub.models.is_empty() && s.hub.slot < 0 { return .Connect }
+    .None
 }
 
 // ---------- counters ----------
@@ -485,14 +537,44 @@ priv fn send(mut s: Island, agent: u64, move line: str) { s.fx.send.push(Send { 
 
 priv fn start_task(mut s: Island) {
     let task = s.task.value.trim()
-    if task.is_empty() || s.dir.is_empty() || s.agents.len() >= MAX_AGENTS { return }
+    if task.is_empty() || s.dir.is_empty() { return }
+    if working(s) + count(s, .Asking) >= MAX_BUSY {
+        s.warn = "${MAX_BUSY} agents are working. wait for one, or stop one."
+        return
+    }
+    if s.agents.len() >= MAX_AGENTS {
+        // Forget the oldest finished conversation. omp still has it.
+        for i in 0..s.agents.len() {
+            if busy_stage(s.agents[i].stage) { continue }
+            if s.agents[i].slot >= 0 { s.fx.end.push(s.agents[i].slot) }
+            let old = s.agents[i].id
+            s.agents.retain { a => a.id != old }
+            break
+        }
+    }
     let id = s.next_id
     s.next_id += 1
-    s.agents.push(Agent { id, task: task.clone(), dir: s.dir.clone(), doing: "starting" })
+    s.agents.push(Agent {
+        id, task: task.clone(), dir: s.dir.clone(), doing: "starting", model: s.model.clone(), ask_first: s.ask_first
+        turns: [Turn { you: task.clone() }]
+    })
     s.fx.start.push(id)
     send(mut s, id, FILTER_LINE.clone())
     send(mut s, id, prompt_line(task, false))
     s.task.set("")
+    s.warn = ""
+    // Stay with it: most questions are answered in seconds.
+    s.sel = id
+    s.back = 0
+    s.page = .Agent
+}
+
+/// Tells the user, below the closed strip, that an agent finished or needs them.
+pub fn notify(mut s: Island, id: u64) {
+    if s.open { return }
+    s.notice = id
+    s.notice_out = false
+    s.notice_until = s.ticks + NOTICE_SECS
 }
 
 /// Stores the typed text in the question on screen, then moves on or answers it.
@@ -525,15 +607,25 @@ priv fn submit(mut s: Island) {
     if s.page != .Agent { return }
     let text = s.reply.value.trim()
     let .Some(i) = agent_ix(s, s.sel) else { return }
-    if text.is_empty() || s.agents[i].slot < 0 { return }
-    let steer = s.agents[i].stage == .Working
+    if text.is_empty() { return }
+    let steer = s.agents[i].stage == .Working || s.agents[i].stage == .Starting
+    if s.agents[i].slot < 0 && !steer {
+        if s.agents[i].session.is_empty() {
+            s.warn = "this one never started. give it as a new task."
+            return
+        }
+        s.fx.start.push(s.sel)
+        s.agents[i].ready = false
+        s.agents[i].doing = "waking up"
+        send(mut s, s.sel, FILTER_LINE.clone())
+    }
     s.agents[i].stage = .Working
     s.agents[i].error = ""
-    if !steer {
-        s.agents[i].text = ""
-        s.agents[i].secs = 0
-    }
+    if !steer { s.agents[i].secs = 0 }
     s.agents[i].seen = false
+    s.agents[i].settled = false
+    s.agents[i].turns.push(Turn { you: text.clone() })
+    s.back = 0
     send(mut s, s.sel, prompt_line(text, steer))
     s.reply.set("")
 }
@@ -596,8 +688,15 @@ priv fn open_now(mut s: Island, held: bool) {
     s.held = held
     s.fx.refresh = true
     if s.hub.models.is_empty() { s.fx.hub = true }
-    // Land on what needs the user.
-    if s.page == .Agents || s.page == .Agent {
+    s.quitting = false
+    // Land on the news, then on what needs the user; after a while away, start fresh.
+    if s.notice != 0 {
+        s.sel = s.notice
+        s.back = 0
+        s.page = .Agent
+        s.notice = 0
+    } else if s.page == .Agents || s.page == .Agent {
+        if s.page == .Agent && s.now_ns.saturating_sub(s.closed_ns) > 60000000000 { s.page = .Agents }
         for a in s.agents {
             if a.stage == .Asking {
                 s.sel = a.id
@@ -614,6 +713,7 @@ priv fn close_now(mut s: Island, mut cmds: ui.Cmds<Msg>) {
     s.held = false
     s.grab = .None
     s.armed = 0
+    s.closed_ns = s.now_ns
     cmds.after(std.time.millis(420), Msg.Shrink(s.gen))
 }
 
@@ -639,9 +739,24 @@ priv fn go(mut s: Island, page: Page, mut cmds: ui.Cmds<Msg>) {
 }
 
 pub fn update(mut s: Island, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    let quiet = msg is .Tick | .Anim | .Pipe | .Hover(_) | .Pointer(_, _) | .MaybeOpen(_) | .MaybeClose(_) | .Shrink(_) | .NoticeGone(_)
+    if !quiet { s.dirty = true }
     match move msg {
         .Tick => {
             s.fx.tick = true
+            if s.notice != 0 && !s.notice_out && s.ticks >= s.notice_until && !s.hover {
+                s.notice_out = true
+                cmds.after(std.time.millis(420), Msg.NoticeGone(s.notice))
+            }
+            // A finished agent's process is only a cache of its session.
+            for i in 0..s.agents.len() {
+                if s.agents[i].slot < 0 || !s.agents[i].settled || busy_stage(s.agents[i].stage) || s.agents[i].session.is_empty() { continue }
+                s.agents[i].idle += 1
+                if s.agents[i].idle > IDLE_SECS {
+                    s.fx.end.push(s.agents[i].slot)
+                    s.agents[i].slot = -1
+                }
+            }
             for a in mut s.agents { if a.stage == .Working || a.stage == .Starting { a.secs += 1 } }
         }
         .Anim => {
@@ -654,6 +769,26 @@ pub fn update(mut s: Island, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.fx.anim = true
         }
         .Pipe => {}
+        .NoticeGone(id) => { if s.notice == id && s.notice_out { s.notice = 0 } }
+        .Older => { if agent_ix(s, s.sel) is .Some(i) { if s.back + 1 < s.agents[i].turns.len() { s.back += 1 } } }
+        .Newer => { if s.back > 0 { s.back -= 1 } }
+        .Copy(id) => {
+            if agent_ix(s, id) is .Some(i) {
+                let n = s.agents[i].turns.len()
+                if n > s.back { s.fx.copy = s.agents[i].turns[n - 1 - s.back].reply.clone() }
+                s.warn = "copied"
+            }
+        }
+        .Terminal(id) => {
+            if agent_ix(s, id) is .Some(i) {
+                if busy_stage(s.agents[i].stage) || s.agents[i].session.is_empty() { return }
+                // One owner at a time: let go of the session before the terminal opens it.
+                if s.agents[i].slot >= 0 { s.fx.end.push(s.agents[i].slot) }
+                s.agents[i].slot = -1
+                s.fx.terminal = id
+            }
+        }
+        .LoginItem => s.fx.login_item = true
         .Toggle => {
             if s.open {
                 close_now(mut s, mut cmds)
@@ -668,7 +803,7 @@ pub fn update(mut s: Island, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.hover = inside
             if inside {
                 s.held = false
-                if !s.open { cmds.after(std.time.millis(120), Msg.MaybeOpen(s.gen)) }
+                if !s.open { cmds.after(std.time.millis(170), Msg.MaybeOpen(s.gen)) }
             } else {
                 s.aim = Aim {}
                 if s.open && !s.held { cmds.after(std.time.millis(280), Msg.MaybeClose(s.gen)) }
@@ -703,7 +838,10 @@ pub fn update(mut s: Island, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 _ => { if s.open { close_now(mut s, mut cmds) } }
             }
         }
-        .Submit => submit(mut s)
+        .Submit => {
+            submit(mut s)
+            cmds.after(std.time.millis(60), Msg.FocusField)
+        }
         .EditTask(change) => {
             s.typed_ns = s.now_ns
             let _ = s.task.apply_change(change)
@@ -724,6 +862,7 @@ pub fn update(mut s: Island, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .FlipAsk => s.ask_first = !s.ask_first
         .OpenAgent(id) => {
             s.sel = id
+            s.back = 0
             go(mut s, .Agent, mut cmds)
         }
         .Stop(id) => { if agent_ix(s, id).is_some() { send(mut s, id, ABORT_LINE.clone()) } }
@@ -807,7 +946,11 @@ pub fn update(mut s: Island, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.fx.voice_finish = true
                 return
             }
-            if !s.open { open_now(mut s, true) }
+            if !s.open {
+                open_now(mut s, true)
+                // Spoken from anywhere, it is a new task, not a reply to whatever was open last.
+                s.page = .Agents
+            }
             if s.page != .Agents && s.page != .Agent { s.page = .Agents }
             s.voice.text = ""
             s.voice.error = ""
@@ -825,7 +968,7 @@ pub fn update(mut s: Island, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Language => { if !s.voice.langs.is_empty() { s.voice.lang = (s.voice.lang + 1) % s.voice.langs.len() } }
         .OpenUrl(url) => { if url.starts_with("https://") || url.starts_with("http://") { s.fx.open_url = move url } }
         .Mute => s.muted = !s.muted
-        .Quit => cmds.quit()
+        .Quit => { if s.quitting || working(s) == 0 { cmds.quit() } else { s.quitting = true } }
     }
     sync(mut s)
 }

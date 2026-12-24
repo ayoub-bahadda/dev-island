@@ -41,7 +41,7 @@
 <td><img src="docs/island-accounts.png" alt="Subscriptions, connected and not"></td>
 </tr>
 <tr>
-<td valign="top"><b>Steering.</b> Read the reply as proper markdown, follow up, redirect it mid-run, or stop it. A small choir sings <i>blood</i> when an agent is done.</td>
+<td valign="top"><b>Steering.</b> Read the reply as proper markdown, follow up, redirect it mid-run, or stop it. Page back through earlier answers.</td>
 <td valign="top"><b>Accounts.</b> Sign in to Claude, ChatGPT, Copilot, Gemini, Cursor and others in your browser. No API keys.</td>
 </tr>
 <tr>
@@ -61,6 +61,13 @@
 <td valign="top"><b>System.</b> CPU, memory, the active Azure subscription, and every open port: click to open it, stop its process in two clicks.</td>
 </tr>
 </table>
+
+When an agent finishes or needs you, one clean drop sounds and the news slides out under the notch
+for a few seconds. Hover to read the rest:
+
+<p align="center">
+  <img src="docs/island-notice.png" alt="An answer shown below the closed notch" width="420">
+</p>
 
 Closed, it hugs the notch and shows how many agents are working:
 
@@ -91,7 +98,7 @@ git clone https://github.com/ayoub-bahadda/dev-island && cd dev-island
 make install
 ```
 
-To have it start with your Mac, add it under **System Settings → General → Login Items**.
+To have it start with your Mac, click **start at login** on the SYSTEM page.
 
 ## Use
 
@@ -101,16 +108,21 @@ To have it start with your Mac, add it under **System Settings → General → L
 | **Open / close by keyboard** | <kbd>⌥</kbd> <kbd>Space</kbd> from anywhere |
 | **Dictate a task** | <kbd>⌥</kbd> <kbd>⇧</kbd> <kbd>Space</kbd> or the microphone. Again to send, **edit** to stop, <kbd>Esc</kbd> to discard |
 | **Change the spoken language** | click the two letters beside the microphone |
-| **Sounds on / off** | bottom left of SYSTEM |
+| **Sound, start at login** | bottom of SYSTEM |
 | **Start an agent** | type a task, <kbd>Enter</kbd> |
 | **Go back / close** | <kbd>Esc</kbd> |
-| **Steer or follow up** | open the agent, type, <kbd>Enter</kbd> |
+| **Steer or follow up** | open the agent, type, <kbd>Enter</kbd>. Works days later too |
+| **Approve or answer** | click, or press the number |
+| **Take it to a terminal** | **go on in terminal** opens the same conversation in omp |
 | **Let agents run commands unasked** | click **commands ask first**; applies to agents you start afterwards |
 | **Stop a port's process** | **stop**, then **KILL?** |
-| **Quit** | bottom right of SYSTEM. Agents end with it; their sessions stay in omp (`omp --resume`) |
+| **Quit** | bottom right of SYSTEM. Running agents stop with it; conversations are there when you come back |
 
 With **ask first**, agents read and edit files on their own and ask before running commands. With
 **run freely** they ask for nothing, so use it on work you can throw away.
+
+**What it keeps.** Settings and your last 30 conversations, in
+`~/Library/Application Support/Dev Island/state.json`, readable only by you. omp keeps the full sessions.
 
 **Voice privacy.** Speech is transcribed on your Mac when macOS has the language's dictation model.
 When it doesn't, Apple's servers transcribe it and the island says so while you speak. The
@@ -136,9 +148,13 @@ flowchart LR
   and the loop carries them out, so agent runs, approvals and forms are tested without a window.
 - **Never blocks.** Agent pipes are non-blocking and wake the loop only when there is something to
   read. `lsof`, AppleScript and downloads run in the background.
+- **Processes are a cache.** A finished agent gives its omp process back after two minutes. A
+  follow-up resumes the session in about a second.
+- **Survives a crash.** State is saved as it changes, and agents a crash left running are ended at
+  the next start.
 - **Forms, natively.** omp's `ask` questions are HTML forms. `forms.blood` parses them into
   fields the island shows one at a time. One it can't show is declined, never left hanging.
-- **Made in Blood.** The 3D scene, the markdown layout and the sounds are computed in Blood, with no
+- **Made in Blood.** The 3D scene, the markdown layout and the sound are computed in Blood, with no
   assets. Only what macOS alone can do is native: windows, the microphone, speech recognition and
   child processes.
 - **Notch-exact.** The panel is centred on the camera housing, which isn't always centred on the
@@ -164,7 +180,8 @@ dev-island/
 │   ├── view.blood         everything that is drawn
 │   ├── markdown.blood     replies laid out as wrapped, inked lines (pure)
 │   ├── scene.blood        the ray-marched 3D blood
-│   ├── sound.blood        the synthesised sounds
+│   ├── store.blood        what is remembered between launches (pure)
+│   ├── sound.blood        the synthesised drop
 │   ├── texture.blood      dither, halftone covers, stippled bars
 │   ├── sys.blood          native calls and background probes
 │   ├── main.blood         run loop and effects

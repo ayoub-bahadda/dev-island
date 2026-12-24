@@ -4,6 +4,9 @@ namespace dev_island
 
 @derive(Copy, Eq) pub enum Stage { Starting, Working, Asking, Done, Stopped, Failed }
 
+/// One exchange: what you asked, and everything the agent said back.
+@derive(std.Json, Eq) pub struct Turn { you: str = "", reply: str = "" }
+
 pub struct Agent {
     /// Stable for the island's lifetime; `slot` is the process behind it (-1 once gone).
     id: u64
@@ -15,8 +18,15 @@ pub struct Agent {
     ready: bool = false
     /// What it is doing now ("bash make test").
     doing: str = ""
-    /// Its latest reply, as far as it has streamed.
-    text: str = ""
+    turns: Vec<Turn> = []
+    /// omp's session, which outlives the process: a follow-up resumes it.
+    session: str = ""
+    model: str = ""
+    ask_first: bool = true
+    /// Nothing is left that could wake it, so its process can go.
+    settled: bool = false
+    /// Seconds since it settled.
+    idle: u64 = 0
     error: str = ""
     ask: Option<Dialog> = .None
     /// The user has looked at it since it finished.
@@ -37,9 +47,13 @@ pub struct Hub {
     login: str = ""
     note: str = ""
     ask: Option<Dialog> = .None
+    /// omp could not be started.
+    missing: bool = false
     /// Page omp wants opened for the login.
     url: str = ""
 }
+
+pub fn last_reply(a: Agent) -> str { if a.turns.is_empty() { "" } else { a.turns[a.turns.len() - 1].reply.clone() } }
 
 /// Longest reply kept for display.
 priv const TEXT_CAP: u64 = 20000
@@ -56,16 +70,23 @@ pub fn sh_quote(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
 
 /// The shell command for one agent. An app started from Finder has a bare PATH, so the usual
 /// install locations are added.
-pub fn omp_command(model: str, ask_first: bool, save: bool) -> str {
+///
+/// `session` resumes that conversation; `""` starts one.
+pub fn omp_command(model: str, ask_first: bool, session: str) -> str {
     let cmd = "export PATH=\"$$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$$PATH\"; exec omp --mode rpc-ui"
     cmd.push(if ask_first { " --approval-mode write" } else { " --approval-mode yolo" })
     if !model.is_empty() { cmd.push(" --model ${sh_quote(model)}") }
-    if !save { cmd.push(" --no-session") }
+    // Without it omp moves an agent started in the home folder to a temporary one.
+    cmd.push(" --allow-home")
+    if !session.is_empty() { cmd.push(" --resume ${sh_quote(session)}") }
     cmd
 }
 
+/// The helper that lists models and signs in keeps no session.
+pub fn hub_command() -> str { "${omp_command("", true, "")} --no-session" }
+
 /// Only the events the island draws. Tool results and full transcripts stay in omp.
-pub const FILTER_LINE: str = "{\"type\":\"set_event_filter\",\"events\":[\"agent_start\",\"message_update\",\"tool_execution_start\"],\"messageUpdates\":\"delta\"}\n"
+pub const FILTER_LINE: str = "{\"type\":\"set_event_filter\",\"events\":[\"agent_start\",\"message_update\",\"tool_execution_start\"],\"messageUpdates\":\"delta\"}\n{\"type\":\"get_state\"}\n"
 pub const ABORT_LINE: str = "{\"type\":\"abort\"}\n"
 pub const HUB_LINES: str = "{\"type\":\"set_event_filter\",\"events\":[]}\n{\"type\":\"get_login_providers\"}\n{\"type\":\"get_model_picker\",\"limit\":12}\n"
 
@@ -147,6 +168,7 @@ priv fn read_line(mut a: Agent, line: [u8]) -> str fails { std.json.Bad } {
             a.stage = .Working
             a.doing = "thinking"
             a.seen = false
+            a.settled = false
         }
         "tool_execution_start" => {
             let arg = if c.opt_field("args")? is .Some(args) { tool_arg(args)? } else { "" }
@@ -156,10 +178,15 @@ priv fn read_line(mut a: Agent, line: [u8]) -> str fails { std.json.Bad } {
             let ev = c.field("assistantMessageEvent")?
             match ev.str_or("type", "")? {
                 "text_start" => {
-                    a.text = ""
+                    // One answer often comes in parts, with tools between them. Keep them all.
+                    let n = a.turns.len()
+                    if n > 0 && !a.turns[n - 1].reply.is_empty() { a.turns[n - 1].reply.push("\n\n") }
                     a.doing = "writing"
                 }
-                "text_delta" => { if a.text.len() < TEXT_CAP { a.text.push(ev.str_or("delta", "")?) } }
+                "text_delta" => {
+                    let n = a.turns.len()
+                    if n > 0 && a.turns[n - 1].reply.len() < TEXT_CAP { a.turns[n - 1].reply.push(ev.str_or("delta", "")?) }
+                }
                 "thinking_start" => a.doing = "thinking"
                 _ => {}
             }
@@ -192,7 +219,9 @@ priv fn read_line(mut a: Agent, line: [u8]) -> str fails { std.json.Bad } {
             }
         }
         "response" => {
-            if !c.bool_or("success", true)? {
+            if c.str_or("command", "")? == "get_state" {
+                if c.opt_field("data")? is .Some(d) { a.session = d.str_or("sessionId", "")? }
+            } else if !c.bool_or("success", true)? {
                 a.stage = .Failed
                 a.error = failure(c, "error")?
             } else if c.opt_field("data")? is .Some(d) {
@@ -211,8 +240,14 @@ priv fn read_line(mut a: Agent, line: [u8]) -> str fails { std.json.Bad } {
                 "aborted" => a.stage = .Stopped
                 _ => a.stage = .Done
             }
+            a.settled = c.bool_or("sessionSettled", false)?
+            a.idle = 0
         }
-        "session_settled" => { if a.stage == .Working { a.stage = .Done } }
+        "session_settled" => {
+            if a.stage == .Working { a.stage = .Done }
+            a.settled = true
+            a.idle = 0
+        }
         _ => {}
     }
     ""
@@ -224,7 +259,7 @@ pub fn on_exit(mut a: Agent) {
     a.ask = .None
     if busy_stage(a.stage) {
         a.stage = .Failed
-        a.error = if a.ready { "omp exited" } else { "omp did not start. Is it installed? (omp.sh)" }
+        a.error = if a.ready { "omp exited" } else if !a.session.is_empty() { "omp could not resume this conversation" } else { "omp did not start. Is it installed? (omp.sh)" }
     }
 }
 
@@ -277,6 +312,7 @@ priv fn read_hub(mut h: Hub, line: [u8]) -> str fails { std.json.Bad } {
             while list.next_elem()? is .Some(p) {
                 all.push(Provider { id: p.str_or("id", "")?, name: p.str_or("name", "")?, on: p.bool_or("authenticated", false)? })
             }
+            h.missing = false
             h.providers = subscriptions(all)
         }
         "get_model_picker" => {

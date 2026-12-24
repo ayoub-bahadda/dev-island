@@ -2,7 +2,7 @@ namespace dev_island
 
 priv fn line(mut a: Agent, text: str) -> str { on_line(mut a, std.bytes.of_str(text).view_of()) }
 
-priv fn new_agent() -> Agent { Agent { id: 1, slot: 0, task: "t", dir: "/tmp" } }
+priv fn new_agent() -> Agent { Agent { id: 1, slot: 0, task: "t", dir: "/tmp", turns: [Turn { you: "t" }] } }
 
 /// An island whose only agent is open and asking what `request` asks.
 priv fn asking(request: str) -> Island {
@@ -34,7 +34,7 @@ test "a run from ready to done" {
     let _ = line(mut a, r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"all "}}"#)
     let _ = line(mut a, r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"done"}}"#)
     let _ = line(mut a, r#"{"type":"prompt_result","id":"p","agentInvoked":true,"status":"completed","sessionSettled":true}"#)
-    assert a.stage == .Done && a.text == "all done" && !a.seen
+    assert a.stage == .Done && last_reply(a) == "all done" && !a.seen
 }
 
 test "errors and a dead process are told apart" {
@@ -119,7 +119,7 @@ test "start, steer, follow up, dismiss" {
     press(mut s, Msg.OpenAgent(1))
     s.reply.set("also tests")
     press(mut s, Msg.Submit)
-    assert s.fx.send[0].line.contains("\"streamingBehavior\":\"steer\"")
+    assert s.page == .Agent && s.fx.send[0].line.contains("\"streamingBehavior\":\"steer\"")
     s.agents[0].stage = .Done
     s.reply.set("and docs")
     press(mut s, Msg.Submit)
@@ -141,6 +141,88 @@ test "sign-in: only subscriptions, connected first; the state is read back after
 }
 
 test "the model name can't escape the shell command" {
-    assert omp_command("a'; rm -rf ~", true, true).ends_with("--model 'a'\\''; rm -rf ~'")
-    assert omp_command("", false, false).ends_with("--approval-mode yolo --no-session")
+    assert omp_command("a'; rm -rf ~", true, "").contains("--model 'a'\\''; rm -rf ~'")
+    assert omp_command("", false, "ab-1").ends_with("--approval-mode yolo --allow-home --resume 'ab-1'")
+}
+
+test "an answer that comes in parts is kept whole, and turns stay apart" {
+    let a = new_agent()
+    for part in ["the path", "now try it"] {
+        let _ = line(mut a, r#"{"type":"message_update","assistantMessageEvent":{"type":"text_start","contentIndex":0}}"#)
+        let _ = line(mut a, "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":\"$part\"}}")
+        let _ = line(mut a, r#"{"type":"tool_execution_start","toolName":"bash","args":{"command":"ls"}}"#)
+    }
+    assert last_reply(a) == "the path\n\nnow try it"
+    let _ = line(mut a, r#"{"type":"response","command":"get_state","success":true,"data":{"sessionId":"s-1","isStreaming":true}}"#)
+    assert a.session == "s-1" && a.stage != .Done
+}
+
+test "a finished agent gives up its process, and a follow-up resumes it" {
+    let s = Island { open: true, page: .Agent, sel: 1 }
+    s.agents.push(new_agent())
+    s.agents[0].stage = .Done
+    s.agents[0].session = "s-1"
+    for _ in 0..200u64 { press(mut s, Msg.Tick) }
+    assert s.agents[0].slot == 0
+    s.agents[0].settled = true
+    for _ in 0..IDLE_SECS + 1 { press(mut s, Msg.Tick) }
+    assert s.agents[0].slot == -1 && s.fx.end.len() == 1
+    s.reply.set("and now?")
+    press(mut s, Msg.Submit)
+    assert s.fx.start.len() == 1 && s.fx.send[0].line == FILTER_LINE && s.fx.send[1].line.contains("and now?")
+    assert s.agents[0].turns.len() == 2 && s.agents[0].stage == .Working
+}
+
+test "what is saved comes back; running work comes back as stopped" {
+    let s = Island { dir: "/a", model: "p/m", ask_first: false, muted: true }
+    s.voice.langs = ["en-US", "fr-FR"]
+    s.voice.lang = 1
+    s.agents.push(new_agent())
+    s.agents[0].session = "s-1"
+    s.agents[0].stage = .Asking
+    let text = std.json.encode(snapshot(s))
+    let t = Island {}
+    t.voice.langs = ["en-US", "fr-FR"]
+    restore(mut t, std.json.decode<Saved>(text)?)
+    assert t.dir == "/a" && t.model == "p/m" && !t.ask_first && t.muted && t.voice.lang == 1
+    assert t.agents[0].stage == .Stopped && !t.agents[0].seen && t.agents[0].slot == -1 && t.agents[0].turns[0].you == "t" && t.next_id == 2
+    // A file from an older version lacks fields and may have others.
+    let old = std.json.decode<Saved>("{\"muted\":true,\"gone\":1,\"agents\":[{\"task\":\"x\"}]}")?
+    assert old.muted && old.ask_first && old.agents[0].task == "x"
+}
+
+test "only processes of ours are ended after a crash" {
+    assert orphan_script([]) == "" && orphan_script([0, 1]) == ""
+    let script = orphan_script([412, 1, 99])
+    assert script.starts_with("for p in 412 99; do") && script.contains("omp --mode rpc-ui")
+}
+
+test "news shows below the closed strip, then leaves; opening lands on it" {
+    let s = Island { ticks: 5 }
+    s.agents.push(new_agent())
+    s.agents[0].stage = .Done
+    notify(mut s, 1)
+    let (_, tall) = window_size(s)
+    assert tall == closed_h(s.screen) + NOTICE_H
+    s.ticks = 11
+    press(mut s, Msg.Tick)
+    assert !s.notice_out
+    s.ticks = 12
+    press(mut s, Msg.Tick)
+    assert s.notice_out
+    press(mut s, Msg.NoticeGone(1))
+    assert s.notice == 0
+    notify(mut s, 1)
+    press(mut s, Msg.Open)
+    assert s.page == .Agent && s.sel == 1 && s.notice == 0 && s.agents[0].seen
+    notify(mut s, 1)
+    assert s.notice == 0
+}
+
+test "quitting with agents at work asks once" {
+    let s = Island {}
+    s.agents.push(new_agent())
+    s.agents[0].stage = .Working
+    press(mut s, Msg.Quit)
+    assert s.quitting
 }

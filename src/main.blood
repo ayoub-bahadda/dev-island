@@ -12,15 +12,17 @@ priv const VOICE_HOTKEY_ID: u32 = 2u32
 priv const KEY_SPACE: u32 = 49u32
 
 fn shell(s: Island, mut sh: ui.app.Shell<Win, Msg>) {
-    let sc = s.screen
-    let w = if s.big { open_w(sc) } else { closed_w(sc) }
-    let h = if s.big { open_h(sc) } else { closed_h(sc) }
+    let (w, h) = window_size(s)
     // Position is set by `place` (see native/place_mac.m), not by the runner.
     sh.window_with(Win.Island, "Dev Island", ui.app.WindowSpec {
-        kind: .OverlayHud { size: ui.app.Size.new(w, h), visible: sc.known }
+        kind: .OverlayHud { size: ui.app.Size.new(w, h), visible: s.screen.known }
     })
     sh.every("tick", std.time.seconds(1), Msg.Tick)
-    if s.big { sh.every("anim", std.time.millis(50), Msg.Anim) }
+    // Full rate only where the scene is the subject; behind text it drifts at half the cost.
+    if s.open && !s.calm {
+        let showing = s.page == .Agents && s.agents.is_empty()
+        sh.every("anim", std.time.millis(if showing || speaking(s) || s.grab.is_some() { 50 } else { 100 }), Msg.Anim)
+    }
     for fd in s.fds { sh.fd(fd, Msg.Pipe) }
 }
 
@@ -40,18 +42,56 @@ priv fn on_tick(mut s: Island, dir: str) needs { std.sys.Clock, std.sys.Process,
     s.ports = parse_lsof(read_result("${dir}/ports"))
     merge_music(mut s, parse_music(read_result("${dir}/music")))
     if s.music.ok && s.music.playing && s.ticks % 2 == 1 { s.music.pos_s += 1 }
-    let fast = s.open || s.fx.refresh
-    if s.fx.refresh || s.ticks % (if fast { 3u64 } else { 10u64 }) == 1 { spawn_bg(PORTS_SCRIPT, "${dir}/ports") }
-    if s.fx.refresh || s.ticks % (if fast { 2u64 } else { 10u64 }) == 1 { queue_bg(MUSIC_SCRIPT, "${dir}/music") }
+    // Ports are only shown on their page, so that's the only time they are looked up.
+    if s.open && s.page == .System && (s.fx.refresh || s.ticks % 3 == 1) { spawn_bg(PORTS_SCRIPT, "${dir}/ports") }
+    if s.fx.refresh || s.ticks % (if s.open { 2u64 } else { 10u64 }) == 1 { queue_bg(MUSIC_SCRIPT, "${dir}/music") }
     if s.fx.refresh { spawn_bg(DIRS_SCRIPT, "${dir}/dirs") }
     s.dirs = parse_dirs(read_result("${dir}/dirs"))
-    if s.dir.is_empty() && !s.dirs.is_empty() { s.dir = s.dirs[0].clone() }
     s.fx.refresh = false
+    // A display plugged in or closed moves the menu bar, and the notch with it.
+    if main_screen() is .Some(sc) { s.screen = sc }
+    s.calm = IslandSys.calm() == 1
+    if s.dirty { save(mut s) }
 }
 
 priv fn read_az() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let home = std.sys.Env.var("HOME") ?? ""
     parse_az(read_result("${home}/.azure/azureProfile.json"))
+}
+
+priv fn state_path(s: Island) -> str { "${s.home}/Library/Application Support/Dev Island/state.json" }
+
+/// Writes settings and conversations. The file is readable by the user only.
+priv fn save(mut s: Island) needs { std.sys.Stdio, std.sys.Fs, IslandSys } {
+    s.dirty = false
+    let state = snapshot(s)
+    for a in s.agents { if a.slot >= 0 { state.pids.push(IslandSys.agent_pid(a.slot).to_u64()) } }
+    if s.hub.slot >= 0 { state.pids.push(IslandSys.agent_pid(s.hub.slot).to_u64()) }
+    try {
+        std.sys.Fs.make_dir_all("${s.home}/Library/Application Support/Dev Island")?
+        std.sys.Fs.write_atomic(state_path(s), std.bytes.of_str(std.json.encode(state)))?
+    } catch { e => std.sys.Stdio.eprintln("dev-island: can't save: $e") }
+}
+
+/// Brings back the last launch, and ends what a crash left running.
+priv fn load(mut s: Island) needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } {
+    let path = state_path(s)
+    let text = read_result(path)
+    if !text.is_empty() {
+        try {
+            let saved = std.json.decode<Saved>(text)?
+            restore(mut s, saved)
+            let script = orphan_script(saved.pids)
+            if !script.is_empty() { run_now(["/bin/sh", "-c", "($script) >/dev/null 2>&1; true"]) }
+        } catch {
+            e => {
+                // Keep the unreadable file for a look instead of saving over it.
+                std.sys.Stdio.eprintln("dev-island: ${path}: $e")
+                run_now(["mv", "-f", path, "${path}.unreadable"])
+            }
+        }
+    }
+    if s.dir.is_empty() { s.dir = s.home.clone() }
 }
 
 /// Reads every pipe dry, applies the lines and sends what they ask for.
@@ -72,8 +112,11 @@ priv fn pump(mut s: Island) needs { IslandSys } {
                 }
             }
         }
-        let cue = cue_for(before, s.agents[i].stage)
-        if cue.is_some() { s.fx.cue = cue }
+        if audible(before, s.agents[i].stage) {
+            s.fx.sound = true
+            notify(mut s, s.agents[i].id)
+        }
+        if before != s.agents[i].stage { s.dirty = true }
     }
     while s.hub.slot >= 0 {
         let slot = s.hub.slot
@@ -88,6 +131,7 @@ priv fn pump(mut s: Island) needs { IslandSys } {
                 s.hub.slot = -1
                 s.hub.login = ""
                 s.hub.ask = .None
+                if s.hub.providers.is_empty() { s.hub.missing = true }
                 if s.hub.providers.is_empty() { s.hub.note = "omp did not start. Is it installed? (omp.sh)" }
             }
         }
@@ -101,13 +145,15 @@ priv fn pump(mut s: Island) needs { IslandSys } {
 }
 
 /// Starts, feeds and ends the omp processes `update` asked for.
-priv fn run_agents(mut s: Island) needs { std.sys.Env, IslandSys } {
+priv fn run_agents(mut s: Island) needs { IslandSys } {
     for slot in s.fx.end { IslandSys.agent_close(slot) }
     s.fx.end.clear()
     for id in s.fx.start {
         let .Some(i) = agent_ix(s, id) else { continue }
-        let slot = agent_open(omp_command(s.model, s.ask_first, true), s.agents[i].dir)
+        let slot = agent_open(omp_command(s.agents[i].model, s.agents[i].ask_first, s.agents[i].session), s.agents[i].dir)
         s.agents[i].slot = slot
+        s.agents[i].idle = 0
+        s.dirty = true
         if slot < 0 {
             s.agents[i].stage = .Failed
             s.agents[i].error = "can't start in ${s.agents[i].dir}"
@@ -117,7 +163,7 @@ priv fn run_agents(mut s: Island) needs { std.sys.Env, IslandSys } {
     if s.fx.hub {
         s.fx.hub = false
         if s.hub.slot < 0 {
-            s.hub.slot = agent_open(omp_command("", true, false), std.sys.Env.var("HOME") ?? "/")
+            s.hub.slot = agent_open(hub_command(), s.home)
             if s.hub.slot >= 0 { let _ = agent_send(s.hub.slot, HUB_LINES) }
         }
     }
@@ -136,11 +182,11 @@ priv fn run_agents(mut s: Island) needs { std.sys.Env, IslandSys } {
     if s.hub.slot >= 0 { s.fds.push(IslandSys.agent_fd(s.hub.slot)) }
 }
 
-/// Plays `cue`, rendering it the first time.
-priv fn play(cue: Cue, dir: str) needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } {
-    let path = "${dir}/${cue_file(cue)}"
+/// Plays the drop, rendering it the first time.
+priv fn play(dir: str) needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } {
+    let path = "${dir}/${DROP_FILE}"
     if !(std.sys.Fs.exists(path) ?? false) {
-        try { std.sys.Fs.write(path, wav(render_cue(cue)))? } catch {
+        try { std.sys.Fs.write(path, wav(render_drop()))? } catch {
             e => {
                 std.sys.Stdio.eprintln("dev-island: can't write ${path}: $e")
                 return
@@ -148,6 +194,20 @@ priv fn play(cue: Cue, dir: str) needs { std.sys.Process, std.sys.Stdio, std.sys
         }
     }
     run_now(["/bin/sh", "-c", "afplay -v 0.6 '${path}' >/dev/null 2>&1 &"])
+}
+
+/// Opens the conversation in whichever terminal handles .command files.
+priv fn open_terminal(a: Agent, dir: str) needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } {
+    let path = "${dir}/conversation.command"
+    let script = "#!/bin/zsh -l\nexport PATH=\"$$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$$PATH\"\ncd ${sh_quote(a.dir)} && exec omp --allow-home --resume ${sh_quote(a.session)}\n"
+    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(script))? } catch {
+        e => {
+            std.sys.Stdio.eprintln("dev-island: can't write ${path}: $e")
+            return
+        }
+    }
+    run_now(["chmod", "700", path.clone()])
+    run_now(["open", path])
 }
 
 /// Performs what `update` queued in `s.fx`.
@@ -165,6 +225,18 @@ priv fn effects(mut s: Island, dir: str) needs { std.sys.Clock, std.sys.Process,
         run_now(["open", s.fx.open_url.clone()])
         s.fx.open_url = ""
     }
+    if !s.fx.copy.is_empty() {
+        let _ = IslandSys.copy(std.bytes.of_str(s.fx.copy).view_of())
+        s.fx.copy = ""
+    }
+    if s.fx.terminal != 0 {
+        if agent_ix(s, s.fx.terminal) is .Some(i) { open_terminal(s.agents[i], dir) }
+        s.fx.terminal = 0
+    }
+    if s.fx.login_item {
+        s.fx.login_item = false
+        s.login_item = IslandSys.login(if s.login_item == 1 { 0 } else { 1 })
+    }
     if s.fx.kill_pid != 0 {
         run_now(["kill", "${s.fx.kill_pid}"])
         s.fx.kill_pid = 0
@@ -176,9 +248,9 @@ priv fn effects(mut s: Island, dir: str) needs { std.sys.Clock, std.sys.Process,
         queue_bg("${music_command(s.fx.music_cmd)}; $report", "${dir}/music")
         s.fx.music_cmd = ""
     }
-    if s.fx.cue is .Some(cue) {
-        s.fx.cue = .None
-        if !s.muted { play(cue, dir) }
+    if s.fx.sound {
+        s.fx.sound = false
+        if !s.muted { play(dir) }
     }
 }
 
@@ -227,13 +299,17 @@ pub fn run() -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Env
     let s = Island {}
     if main_screen() is .Some(sc) { s.screen = sc }
     s.voice.langs = voice_languages()
+    s.home = std.sys.Env.var("HOME") ?? "/"
+    load(mut s)
+    s.login_item = IslandSys.login(-1)
     s.fx.refresh = true
     effects(mut s, dir)
 
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
     let ready = false
-    let placed_big = false
+    let placed = (0.0f32, 0.0f32)
+    let placed_on = Screen {}
     // 0 refuses the keyboard, 1 takes it on a click, 2 has it.
     let focus_mode: i32 = 0
     let scene: Vec<u8> = []
@@ -272,12 +348,16 @@ pub fn run() -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Env
             ok = place(s)
             if ok {
                 ready = true
-                placed_big = s.big
+                placed = window_size(s)
+                placed_on = s.screen
                 r.invalidate_all()
             }
         } else {
-            if s.big != placed_big {
-                if place(s) { placed_big = s.big }
+            if window_size(s) != placed || s.screen != placed_on {
+                if place(s) {
+                    placed = window_size(s)
+                    placed_on = s.screen
+                }
             }
             let want_focus: i32 = if !s.open { 0 } else if s.held { 2 } else { 1 }
             if want_focus != focus_mode {
@@ -302,6 +382,7 @@ pub fn run() -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Env
             }
         }
     }
+    save(mut s)
     0u8
 }
 

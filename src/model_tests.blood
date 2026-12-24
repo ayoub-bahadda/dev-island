@@ -156,22 +156,22 @@ test "dictation: a pause fills the field, pressing again starts the agent" {
     update(mut s, Msg.Speak, mut cmds)
     update(mut s, Msg.Speak, mut cmds)
     hear(mut s, .Ready, "And lint.", 0.0)
-    assert s.agents.len() == 1 && s.agents[0].task == "Fix the tests. And lint."
+    assert s.agents.len() == 1 && s.agents[0].task == "Fix the tests. And lint." && s.page == .Agent
     update(mut s, Msg.Speak, mut cmds)
     hear(mut s, .Failed, "no microphone", 0.0)
     assert s.voice.error == "no microphone" && !speaking(s) && s.fx.voice_reset
 }
 
-test "sounds: only for changes worth hearing, in a valid file" {
-    assert cue_for(.Working, .Done) == .Some(Cue.Done) && cue_for(.Done, .Done).is_none()
-    assert cue_for(.Working, .Asking) == .Some(Cue.Asks) && cue_for(.Asking, .Working).is_none() && cue_for(.Working, .Stopped).is_none()
-    for c in [Cue.Done, Cue.Asks, Cue.Failed] {
-        let mix = render_cue(c)
-        let peak: f32 = 0.0
-        for x in mix { peak = std.f32.max(peak, std.f32.abs(x)) }
-        assert peak > 0.5 && peak <= 0.81
-        assert wav(mix).len() == 44 + mix.len() * 2
-    }
+test "one clean drop, only for news, in a valid file" {
+    assert audible(.Working, .Done) && audible(.Working, .Asking) && audible(.Starting, .Failed)
+    assert !audible(.Done, .Done) && !audible(.Asking, .Working) && !audible(.Working, .Stopped)
+    let mix = render_drop()
+    let peak: f32 = 0.0
+    for x in mix { peak = std.f32.max(peak, std.f32.abs(x)) }
+    // Loud enough, never clipped, and silent at both ends so it can't click.
+    assert peak > 0.4 && peak < 0.9
+    assert std.f32.abs(mix[0]) < 0.01 && std.f32.abs(mix[mix.len() - 1]) < 0.001
+    assert wav(mix).len() == 44 + mix.len() * 2
 }
 
 test "the scene fills its texture, with blood in view and nothing below the panel" {

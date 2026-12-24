@@ -15,6 +15,10 @@ pub extern service IslandSys {
     fn agent_take(slot: i32, mut out: [u8]) -> i32 = "island_agent_take"
     fn agent_send(slot: i32, line: [u8]) -> i32 = "island_agent_send"
     fn agent_close(slot: i32) = "island_agent_close"
+    fn agent_pid(slot: i32) -> i32 = "island_agent_pid"
+    fn calm() -> i32 = "island_calm"
+    fn copy(text: [u8]) -> i32 = "island_copy"
+    fn login(want: i32) -> i32 = "island_login"
     fn queue(cmd: [u8]) = "island_queue"
     fn voice_start(lang: [u8]) = "island_voice_start"
     fn voice_finish() = "island_voice_finish"
@@ -99,8 +103,7 @@ pub fn main_screen() -> Option<Screen> needs { IslandSys } {
 
 /// Hangs the window from the top centre at its current size.
 pub fn place(s: Island) -> bool needs { IslandSys } {
-    let w = if s.big { open_w(s.screen) } else { closed_w(s.screen) }
-    let h = if s.big { open_h(s.screen) } else { closed_h(s.screen) }
+    let (w, h) = window_size(s)
     let (x, y) = origin_for(s.screen, w, h)
     IslandSys.place(x.to_f64(), y.to_f64(), w.to_f64(), h.to_f64()) == 1
 }

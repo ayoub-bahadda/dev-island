@@ -8,7 +8,7 @@ priv const BANNER_H: f32 = 480.0
 priv const BG_W: u64 = 320
 priv const BG_H: u64 = 120
 
-@derive(Copy, Eq) pub enum Shot { Banner, Empty, Agents, Voice, Ask, Reply, Music, Accounts, System, Closed }
+@derive(Copy, Eq) pub enum Shot { Banner, Empty, Notice, Agents, Voice, Ask, Reply, Music, Accounts, System, Closed }
 
 pub struct DocState {
     shot: Shot = .Banner
@@ -20,7 +20,7 @@ pub struct DocState {
 pub fn demo_island(shot: Shot) -> Island {
     let s = Island {}
     s.screen = Screen { x: 0.0, y: 0.0, w: 1512.0, h: 982.0, top: 32.0, notch_w: 185.0, mid: 756.0, known: true }
-    s.open = shot != .Closed
+    s.open = shot != .Closed && shot != .Notice
     s.big = s.open
     s.page = match shot {
         .Ask | .Reply => .Agent
@@ -64,13 +64,17 @@ pub fn demo_island(shot: Shot) -> Island {
     }
     s.agents = [
         Agent { id: 1, slot: 0, task: "write the release notes", dir: "/Users/you/code/docs", stage: .Done, seen: true, secs: 48
-            text: "## Release notes\nDone, in `CHANGELOG.md` under **2.4.0**:\n\n- 31 merged pull requests, *grouped* by feature, fix and internals\n- one breaking change: `/v1/orders` now needs a region\n\n```sh\ncurl api.shop.dev/v1/orders?region=eu\n```\nWant the [announcement](https://shop.dev) drafted too?" },
+            turns: [Turn { you: "write the release notes", reply: "## Release notes\nDone, in `CHANGELOG.md` under **2.4.0**:\n\n- 31 merged pull requests, *grouped* by feature, fix and internals\n- one breaking change: `/v1/orders` now needs a region\n\n```sh\ncurl api.shop.dev/v1/orders?region=eu\n```\nWant the [announcement](https://shop.dev) drafted too?" }], session: "x" },
         Agent { id: 2, slot: 1, task: "find why checkout is slow", dir: "/Users/you/code/shop-web", stage: .Working, secs: 192, doing: "bash npm run profile -- checkout" },
         Agent { id: 3, slot: 2, task: "migrate orders to postgres 17", dir: "/Users/you/code/shop-api", stage: .Asking, secs: 305, doing: "ask"
             ask: .Some(choice_dialog("q", "Allow tool: bash\nCommand: pg_upgrade --check --link", ["Approve", "Approve bash for this session", "Deny"], .Value, true)) },
     ]
     s.sel = if shot == .Reply { 1 } else { 3 }
     if shot == .Closed { s.agents[2].stage = .Working }
+    if shot == .Notice {
+        s.notice = 1
+        s.agents[2].stage = .Working
+    }
     s
 }
 
@@ -123,6 +127,7 @@ priv fn shot_size(shot: Shot) -> (f32, f32) {
     match shot {
         .Banner => (BANNER_W, BANNER_H)
         .Closed => (closed_w(sc), closed_h(sc))
+        .Notice => (open_w(sc), closed_h(sc) + NOTICE_H)
         _ => (open_w(sc), closed_h(sc) + panel_h(demo_island(shot)))
     }
 }
@@ -138,6 +143,7 @@ priv fn shot_file(shot: Shot) -> str {
         .System => "island-system.png"
         .Voice => "island-voice.png"
         .Empty => "island-empty.png"
+        .Notice => "island-notice.png"
         .Closed => "island-closed.png"
     }
 }
@@ -178,7 +184,8 @@ priv fn banner(d: DocState, mut v: ui.View<Msg>) {
 priv fn after(shot: Shot) -> Option<Shot> {
     match shot {
         .Banner => .Some(.Empty)
-        .Empty => .Some(.Agents)
+        .Empty => .Some(.Notice)
+        .Notice => .Some(.Agents)
         .Agents => .Some(.Voice)
         .Voice => .Some(.Ask)
         .Ask => .Some(.Reply)

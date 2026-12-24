@@ -2,6 +2,7 @@
 // into a screen's visible area, and the closed island lives entirely inside the menu bar strip,
 // so it would otherwise stay wherever AppKit first put it.
 #import <AppKit/AppKit.h>
+#import <ServiceManagement/ServiceManagement.h>
 #include <stdint.h>
 
 static NSWindow *island_window(void) {
@@ -93,5 +94,30 @@ int32_t island_image(const uint8_t *path, size_t path_n, uint8_t *out, size_t ou
         CGContextDrawImage(ctx, CGRectMake(0, 0, side, side), cg);
         CGContextRelease(ctx);
         return 1;
+    }
+}
+
+// 1 when the user asked macOS to reduce motion.
+int32_t island_calm(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
+
+int32_t island_copy(const uint8_t *text, size_t n) {
+    @autoreleasepool {
+        NSString *s = [[NSString alloc] initWithBytes:text length:n encoding:NSUTF8StringEncoding];
+        if (!s) return 0;
+        [NSPasteboard.generalPasteboard clearContents];
+        return [NSPasteboard.generalPasteboard setString:s forType:NSPasteboardTypeString];
+    }
+}
+
+// Start at login. want: 1 on, 0 off, -1 only ask. Returns 1 on, 0 off, -1 when this isn't an
+// installed app or macOS refused.
+int32_t island_login(int32_t want) {
+    @autoreleasepool {
+        if (![NSBundle.mainBundle.bundlePath hasSuffix:@".app"]) return -1;
+        SMAppService *app = SMAppService.mainAppService;
+        NSError *err = nil;
+        if (want == 1 && app.status != SMAppServiceStatusEnabled && ![app registerAndReturnError:&err]) return -1;
+        if (want == 0 && app.status == SMAppServiceStatusEnabled && ![app unregisterAndReturnError:&err]) return -1;
+        return app.status == SMAppServiceStatusEnabled;
     }
 }

@@ -1,6 +1,6 @@
 Package {
     name: "dev_island"
-    version: "0.4.0"
+    version: "0.5.0"
     entry: "dev_island.main"
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
@@ -12,7 +12,7 @@ Package {
         macos: Link {
             c_sources: ["native/island_mac.c", "native/place_mac.m", "native/agent_mac.c", "native/voice_mac.m"]
             c_flags: ["-O2", "-fobjc-arc"]
-            frameworks: ["AppKit", "AVFoundation", "Speech"]
+            frameworks: ["AppKit", "AVFoundation", "Speech", "ServiceManagement"]
         }
     } }
     src: "src"

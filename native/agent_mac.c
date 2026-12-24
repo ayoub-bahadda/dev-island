@@ -234,3 +234,9 @@ void island_queue(const uint8_t *cmd, size_t n) {
         free(ccmd);
     });
 }
+
+// Process id behind `slot`, 0 when it is free. Saved so a crashed island's agents can be ended.
+int32_t island_agent_pid(int32_t slot) {
+    Agent *a = agent_at(slot);
+    return a ? (int32_t)a->pid : 0;
+}

@@ -6,6 +6,30 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-24
+
+### Added
+- Conversations and settings survive quitting, crashes and restarts. Follow up on any of the last 30.
+- News from an agent slides out below the closed notch: the start of its answer, or its question.
+- Answer approvals and menus with the number keys.
+- Page back through a conversation, copy an answer, or go on with it in a terminal.
+- Start at login, on the SYSTEM page.
+- Guidance on the first page when omp is missing or no subscription is connected.
+
+### Changed
+- One clean drop for every sound, instead of the choir.
+- Starting a task opens it, so quick answers appear where you are looking.
+- New agents start in your home folder until you pick another. The choice is remembered.
+- ⌥⇧Space with the island closed always starts a new task.
+- Finished agents give up their process after two minutes and resume when needed.
+- Quitting while agents work asks first. Ports are only looked up on their page.
+- With "Reduce motion" on in macOS, the background stays still.
+
+### Fixed
+- An answer given in several parts showed only its last part.
+- The island stayed in the wrong place when a display was connected or closed.
+- Agents left running by a crash are ended at the next start.
+
 ## [0.4.0] - 2026-12-24
 
 ### Added

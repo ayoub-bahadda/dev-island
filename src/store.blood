@@ -1,0 +1,63 @@
+/// What the island remembers between launches: settings and conversations, as one JSON file.
+namespace dev_island
+
+@derive(std.Json, Eq) pub struct SavedAgent {
+    task: str = ""
+    dir: str = ""
+    session: str = ""
+    model: str = ""
+    ask_first: bool = true
+    /// `done`, `stopped` or `failed`; anything still running is saved as `stopped`.
+    stage: str = "done"
+    error: str = ""
+    seen: bool = true
+    secs: u64 = 0
+    turns: Vec<Turn> = []
+}
+
+@derive(std.Json, Eq) pub struct Saved {
+    dir: str = ""
+    model: str = ""
+    lang: str = ""
+    ask_first: bool = true
+    muted: bool = false
+    agents: Vec<SavedAgent> = []
+    /// Processes running at the time, to end if the island crashed and left them.
+    pids: Vec<u64> = []
+}
+
+pub fn snapshot(s: Island) -> Saved {
+    let out = Saved { dir: s.dir.clone(), model: s.model.clone(), lang: language(s), ask_first: s.ask_first, muted: s.muted }
+    for a in s.agents {
+        out.agents.push(SavedAgent {
+            task: a.task.clone(), dir: a.dir.clone(), session: a.session.clone(), model: a.model.clone(), ask_first: a.ask_first
+            stage: if a.stage == .Done { "done" } else if a.stage == .Failed { "failed" } else { "stopped" }
+            error: a.error.clone(), seen: a.seen && !busy_stage(a.stage), secs: a.secs, turns: a.turns.clone()
+        })
+    }
+    out
+}
+
+pub fn restore(mut s: Island, saved: Saved) {
+    s.dir = saved.dir.clone()
+    s.model = saved.model.clone()
+    s.ask_first = saved.ask_first
+    s.muted = saved.muted
+    for i in 0..s.voice.langs.len() { if s.voice.langs[i] == saved.lang { s.voice.lang = i } }
+    for a in saved.agents {
+        s.agents.push(Agent {
+            id: s.next_id, task: a.task.clone(), dir: a.dir.clone(), session: a.session.clone(), model: a.model.clone(), ask_first: a.ask_first
+            stage: if a.stage == "done" { .Done } else if a.stage == "failed" { .Failed } else { .Stopped }
+            error: a.error.clone(), seen: a.seen, secs: a.secs, turns: a.turns.clone(), settled: true
+        })
+        s.next_id += 1
+    }
+}
+
+/// Shell script that ends those of `pids` which are omp helpers nobody owns any more.
+pub fn orphan_script(pids: Vec<u64>) -> str {
+    let list: str = ""
+    for p in pids { if p > 1 { list.push(" $p") } }
+    if list.is_empty() { return "" }
+    "for p in$list; do [ \"$$(ps -o ppid= -p $$p | tr -d ' ')\" = 1 ] && ps -o command= -p $$p | grep -q 'omp --mode rpc-ui' && kill $$p; done"
+}
