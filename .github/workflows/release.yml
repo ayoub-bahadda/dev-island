@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -37,5 +37,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           notes=$(awk -v v="${GITHUB_REF_NAME#v}" '$0 ~ "^## \\[" v "\\]" {f=1; next} /^## \[/ {f=0} f' CHANGELOG.md)
-          gh release create "${GITHUB_REF_NAME}" build/*.zip build/SHA256SUMS.txt \
-            --title "Dev Island ${GITHUB_REF_NAME}" --notes "${notes}"
+          # Re-running (or a release published by hand first) replaces the assets.
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" build/*.zip build/SHA256SUMS.txt --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" build/*.zip build/SHA256SUMS.txt \
+              --title "Dev Island ${GITHUB_REF_NAME}" --notes "${notes}"
+          fi
