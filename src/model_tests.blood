@@ -12,13 +12,25 @@ test "lsof: every open port once, your servers before desktop listeners" {
 }
 
 test "spotify answer, with either decimal separator" {
-    let m = parse_music("playing|Vida|Draganov|7,975999832153|125736\n")
-    assert m.ok && m.playing && m.track == "Vida" && m.artist == "Draganov"
-    assert m.pos_s == 7 && m.dur_s == 125
-    let p = parse_music("paused|A|B|61.5|200000")
-    assert p.ok && !p.playing && p.pos_s == 61
+    let m = parse_music("playing\u{1f}Vida | Live\u{1f}Draganov\u{1f}Vida\u{1f}7,975999832153\u{1f}125736\u{1f}https://i.scdn.co/image/ab67\u{1f}81\u{1f}true\u{1f}false\n")
+    assert m.ok && m.playing && m.track == "Vida | Live" && m.artist == "Draganov" && m.album == "Vida"
+    assert m.pos_s == 7 && m.dur_s == 125 && m.volume == 81 && m.shuffle && !m.repeat
+    assert art_name(m.art) == "ab67"
+    let p = parse_music("paused\u{1f}A\u{1f}B\u{1f}C\u{1f}61.5\u{1f}200000\u{1f}\u{1f}0\u{1f}false\u{1f}true")
+    assert p.ok && !p.playing && p.pos_s == 61 && p.repeat
     assert !parse_music("").ok
     assert !parse_music("execution error: Not authorized").ok
+}
+
+test "a cover URL that could break out of the shell is refused" {
+    assert art_name("https://i.scdn.co/x'; rm -rf ~; '") == ""
+    assert art_name("https://i.scdn.co/a b") == ""
+    assert art_name("file:///etc/passwd") == ""
+}
+
+test "folders: newest first, once each" {
+    let d = parse_dirs("/tmp\n/Users/a/My Repo\n/tmp\n/Users/a/My Repo/\nnoise\n")
+    assert d.len() == 2 && d[0] == "/tmp" && d[1] == "/Users/a/My Repo"
 }
 
 test "azure default subscription" {

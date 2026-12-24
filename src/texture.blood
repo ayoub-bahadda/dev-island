@@ -97,3 +97,61 @@ pub fn drop_blobs() -> Vec<Blob> {
     let c = DROP_N.to_f32() * 0.5
     [Blob { x: c, y: c + 1.5, r: 6.8 }, Blob { x: c, y: c - 4.5, r: 3.4 }]
 }
+
+pub const ART_N: u64 = 112
+pub const BAR_W: u64 = 220
+pub const BAR_H: u64 = 5
+
+priv fn texel(mut px: Vec<u8>, rgb: u32) {
+    px.push((rgb >> 16u32).to_u8())
+    px.push(((rgb >> 8u32) & 255u32).to_u8())
+    px.push((rgb & 255u32).to_u8())
+    px.push(255u8)
+}
+
+/// The filled part of a bar: red ink with a wandering stipple, solid toward the right end.
+pub fn bar_ink() -> Vec<u8> {
+    let px: Vec<u8> = Vec.with_capacity<u8>(BAR_W * BAR_H * 4)
+    for y in 0..BAR_H {
+        for x in 0..BAR_W {
+            let wave = 0.5 + 0.5 * std.f32.sin(x.to_f32() * 0.09 + y.to_f32() * 0.7)
+            let dark = wave * 5.0 > BAYER[(y % 4) * 4 + x % 4].to_f32() + 0.5
+            texel(mut px, if dark { 0x7a1122u32 } else { 0xdc1f3au32 })
+        }
+    }
+    px
+}
+
+/// The empty part of a bar: diagonal hatching.
+pub fn bar_hatch() -> Vec<u8> {
+    let px: Vec<u8> = Vec.with_capacity<u8>(BAR_W * BAR_H * 4)
+    for y in 0..BAR_H {
+        for x in 0..BAR_W { texel(mut px, if (x + y) % 4 == 0 { 0x3a3836u32 } else { 0x000000u32 }) }
+    }
+    px
+}
+
+/// Prints an RGBA cover in three inks (black, red, bone) with ordered dither, stretching its own
+/// darkest-to-lightest range so flat covers keep some shape.
+pub fn halftone(src: Vec<u8>, n: u64) -> Vec<u8> {
+    let luma: Vec<f32> = Vec.with_capacity<f32>(n * n)
+    let lo: f32 = 1.0
+    let hi: f32 = 0.0
+    for i in 0..(n * n) {
+        let l = (src[i * 4].to_f32() * 0.30 + src[i * 4 + 1].to_f32() * 0.59 + src[i * 4 + 2].to_f32() * 0.11) / 255.0
+        lo = std.f32.min(lo, l)
+        hi = std.f32.max(hi, l)
+        luma.push(l)
+    }
+    let span = std.f32.max(hi - lo, 0.05)
+    let px: Vec<u8> = Vec.with_capacity<u8>(n * n * 4)
+    for y in 0..n {
+        for x in 0..n {
+            let v = (luma[y * n + x] - lo) / span * 2.0
+            let t = (BAYER[(y % 4) * 4 + x % 4].to_f32() + 0.5) / 16.0
+            let ink = v.to_u64() + (if v - v.to_u64().to_f32() > t { 1 } else { 0 })
+            texel(mut px, if ink == 0 { 0x0a0a0au32 } else if ink == 1 { 0xdc1f3au32 } else { 0xefede7u32 })
+        }
+    }
+    px
+}

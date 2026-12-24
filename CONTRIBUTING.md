@@ -14,7 +14,7 @@ All three must pass before you open a pull request. CI runs the same targets and
 
 ## Ground rules
 
-- **Pure model, effects at the edge.** `src/model.blood` never does I/O. If `update` needs
+- **Pure model, effects at the edge.** `src/model.blood`, `src/agents.blood` and `src/forms.blood` never do I/O. If `update` needs
   something done (open a URL, kill a pid, run a probe), it records the request in `Island.fx`
   and `main.blood` carries it out.
 - **Never block the UI.** Anything slower than a few milliseconds runs through `spawn_bg`, and
@@ -23,7 +23,7 @@ All three must pass before you open a pull request. CI runs the same targets and
   `top -l 1 -pid $(pgrep -f dev-island) -stats time` 30 seconds apart. Avoid continuously
   animated styles (`animate: true` on something that changes every tick, or canvas drifts).
 - **Tests for behaviour.** Parsers, geometry and `update` rules get a test in
-  `src/model_tests.blood`. Do not test wiring or drawing.
+  `src/model_tests.blood`, agent and form behaviour in `src/agents_tests.blood`. Do not test wiring or drawing.
 - **Changelog.** Add a line under `## [Unreleased]` in `CHANGELOG.md` for any user-visible change.
 
 ## Commits

@@ -1,13 +1,16 @@
-/// The island in blood-lang.org's look: pure black, monospace, red ink and a dithered blood
-/// texture. Closed it wraps the notch; open it drops into a small panel with music, ports
-/// and machine load.
+/// The island in blood-lang.org's language: black, one red, monospace, square corners. Black-on-red
+/// stamps mark what needs you, tabs are underlined capitals, bars are stippled ink over
+/// hatching, and a working agent sits in a turning reticle.
 namespace dev_island
 
-priv const BLOOD: u32 = 0xe11d48u32
-priv const PALE: u32 = 0xfda4afu32
-priv const WHITE: u32 = 0xffffffu32
-priv const GRAY: u32 = 0x8a8a8eu32
-priv const LINE: u32 = 0x232326u32
+priv const RED: u32 = 0xdc1f3au32
+priv const HOT: u32 = 0xff4258u32
+priv const WHITE: u32 = 0xf2f2f2u32
+priv const SOFT: u32 = 0xa2a2a2u32
+priv const GRAY: u32 = 0x7a7a7au32
+priv const LINE: u32 = 0x343230u32
+priv const BOX: u32 = 0x131211u32
+priv const BLACK: u32 = 0x000000u32
 
 priv fn c(rgb: u32, a: f32) -> ui.Color { ui.Color.from_rgb(rgb, a) }
 
@@ -15,19 +18,65 @@ priv fn mono(size: f32, rgb: u32, mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style { color: .Some(c(rgb, 1.0)), font: ui.Font { size_pt: size, face: ui.FACE_MONO } })
 }
 
+/// Text that brightens with the control around it.
+priv fn live(size: f32, rgb: u32, hot: u32, mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(c(rgb, 1.0)), hover_color: .Some(c(hot, 1.0)), pressed_color: .Some(c(hot, 1.0))
+        inherit_hover: true, font: ui.Font { size_pt: size, face: ui.FACE_MONO }
+    })
+}
+
+/// A flat word that acts.
+priv fn link(key: str, label: str, rgb: u32, mut v: ui.View<Msg>, move msg: Msg) {
+    v.row(key, ui.Box { w: .Hug, align: .Center, pad: ui.Insets.xy(2.0, 3.0) }) { mut v =>
+        v.on_click(move msg)
+        v.text("t", label, live(10.5, rgb, WHITE, mut v))
+    }
+}
+
+priv fn stamp_ink(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(c(0x0a0a0au32, 1.0)), font: ui.Font { size_pt: 10.5, face: ui.FACE_BOLD } })
+}
+
+/// Black on red: a label.
+priv fn stamp(key: str, label: str, mut v: ui.View<Msg>) {
+    v.row(key, ui.Box { w: .Hug, align: .Center, pad: ui.Insets.xy(5.0, 1.0), style: v.style(ui.Style { bg: .Some(c(RED, 1.0)) }) }) { mut v =>
+        v.text("t", label, stamp_ink(mut v))
+    }
+}
+
+/// Black on red: the one action that matters.
+priv fn action(key: str, label: str, mut v: ui.View<Msg>, move msg: Msg) {
+    v.row(key, ui.Box { w: .Hug, align: .Center, pad: ui.Insets.xy(9.0, 4.0), style: v.style(ui.Style {
+        bg: .Some(c(RED, 1.0)), hover_bg: .Some(c(HOT, 1.0)), pressed_bg: .Some(c(WHITE, 1.0))
+    }) }) { mut v =>
+        v.on_click(move msg)
+        v.text("t", label, stamp_ink(mut v))
+    }
+}
+
+/// A list row that lights up under the pointer.
+priv fn row_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { hover_bg: .Some(c(BOX, 1.0)), pressed_bg: .Some(c(LINE, 1.0)) })
+}
+
 pub fn draw(id: Win, s: Island, mut v: ui.View<Msg>) {
     let sc = s.screen
     let ch = closed_h(sc)
     let w = v.spring("w", if s.open { open_w(sc) } else { closed_w(sc) }, ui.motion.MORPH)
     let h = v.spring("h", if s.open { open_h(sc) } else { ch }, ui.motion.MORPH)
-    let rad = v.spring("r", if s.open { 24.0 } else { ch * 0.42 }, ui.motion.MORPH)
+    let rad = v.spring("r", if s.open { 14.0 } else { ch * 0.34 }, ui.motion.MORPH)
     let reveal = v.spring("reveal", if s.open { 1.0 } else { 0.0 }, ui.motion.SWIFT)
     let hovering = s.hover
     v.key(ui.KeyIn.Hotkey { id: 1u32 }, ui.Mods {}, Msg.Toggle)
+    if s.open {
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Back)
+        if s.page == .Agents || s.page == .Agent || s.page == .Accounts { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Submit) }
+    }
 
     v.row("root", ui.Box { h: .Fill, justify: .Center, align: .Start }) { mut v =>
         v.col("island", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style {
-            bg: .Some(c(0x000000u32, 1.0)), clip_children: true
+            bg: .Some(c(BLACK, 1.0)), clip_children: true
             radii: .Some(ui.CornerRadii { bl: rad, br: rad })
         }) }) { mut v =>
             bar(s, ch, mut v)
@@ -43,9 +92,11 @@ pub fn draw(id: Win, s: Island, mut v: ui.View<Msg>) {
     }
 }
 
+// ---------- the strip ----------
+
 /// Three bars that dance while music plays.
 priv fn eq(s: Island, mut v: ui.View<Msg>) {
-    let ink = v.style(ui.Style { radius: 1.0, bg: .Some(c(BLOOD, 1.0)) })
+    let ink = v.style(ui.Style { bg: .Some(c(RED, 1.0)) })
     v.row("eq", ui.Box { w: .Hug, h: .Fixed { pt: 12.0 }, gap: 2.0, align: .End }) { mut v =>
         for i in 0..3u64 {
             let lvl = if s.music.playing { 0.35 + 0.65 * ((s.ticks * 7 + i * 5) % 9).to_f32() / 8.0 } else { 0.25 }
@@ -54,112 +105,427 @@ priv fn eq(s: Island, mut v: ui.View<Msg>) {
     }
 }
 
-/// The strip beside the notch: a blood drop and music on the left, load on the right.
+/// The strip beside the notch: blood and music on the left, the agents on the right.
 priv fn bar(s: Island, ch: f32, mut v: ui.View<Msg>) {
-    let load = mono(11.5, if s.cpu > 0.8 { BLOOD } else { WHITE }, mut v)
-    v.row("bar", ui.Box { h: .Fixed { pt: ch }, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+    v.row("bar", ui.Box { h: .Fixed { pt: ch }, align: .Center, pad: ui.Insets.xy(13.0, 0.0) }) { mut v =>
         v.on_click(Msg.Toggle)
-        v.row("left", ui.Box { w: .Fixed { pt: EAR - 18.0 }, align: .Center, gap: 6.0 }) { mut v =>
+        v.row("left", ui.Box { w: .Fixed { pt: EAR - 17.0 }, align: .Center, gap: 6.0 }) { mut v =>
             v.image("drop", ui.Size { w: 16.0, h: 16.0 }, s.tex_drop)
             if s.music.ok { eq(s, mut v) }
         }
         v.space()
-        v.row("right", ui.Box { w: .Fixed { pt: EAR - 18.0 }, align: .Center, justify: .End, gap: 4.0 }) { mut v =>
-            if !s.ports.is_empty() {
-                v.text("np", "${s.ports.len()}", mono(10.5, BLOOD, mut v))
-                v.text("sep", "·", mono(10.5, GRAY, mut v))
+        v.row("right", ui.Box { w: .Fixed { pt: EAR - 17.0 }, align: .Center, justify: .End, gap: 5.0 }) { mut v =>
+            let asking = count(s, .Asking)
+            let busy = working(s)
+            if asking > 0 {
+                // Blinks once a second, the only motion the closed island makes for you.
+                if s.ticks % 2 == 0 || s.open { stamp("ask", "ASKS", mut v) } else { v.text("ask", "ASKS", mono(10.5, RED, mut v)) }
+            } else if busy > 0 {
+                reticle("ret", .Working, if s.open { s.phase * 6.0 } else { s.ticks.to_f32() * 0.8 }, mut v)
+                v.text("n", "[$busy]", mono(10.5, WHITE, mut v))
+            } else if unseen(s) > 0 {
+                stamp("done", "DONE", mut v)
+            } else {
+                v.text("cpu", pct(s.cpu), mono(10.5, if s.cpu > 0.8 { HOT } else { SOFT }, mut v))
             }
-            v.text("cpu", pct(s.cpu), load)
         }
+    }
+}
+
+/// The site's crosshair. It turns while an agent works and is solid when it needs you.
+priv fn reticle(key: str, stage: Stage, turn: f32, mut v: ui.View<Msg>) {
+    let ink = match stage {
+        .Starting | .Working | .Asking => c(RED, 1.0)
+        .Done => c(WHITE, 1.0)
+        .Stopped => c(GRAY, 1.0)
+        .Failed => c(HOT, 1.0)
+    }
+    v.canvas(key, ui.Size { w: 16.0, h: 16.0 }, |mut g, _| {
+        let mid = ui.canvas.Pt { x: 8.0, y: 8.0 }
+        let st = ui.canvas.StrokeStyle { width: 1.3, ink }
+        if stage == .Starting || stage == .Working {
+            g.arc(mid, 5.0, turn, turn + 2.3, st)
+            g.arc(mid, 5.0, turn + 3.14159, turn + 5.44159, st)
+        } else {
+            g.arc(mid, 5.0, 0.0, 6.28318, st)
+        }
+        if stage == .Failed {
+            g.line(ui.canvas.Pt { x: 5.5, y: 5.5 }, ui.canvas.Pt { x: 10.5, y: 10.5 }, st)
+            g.line(ui.canvas.Pt { x: 10.5, y: 5.5 }, ui.canvas.Pt { x: 5.5, y: 10.5 }, st)
+        } else {
+            g.line(ui.canvas.Pt { x: 8.0, y: 0.5 }, ui.canvas.Pt { x: 8.0, y: 4.5 }, st)
+            g.line(ui.canvas.Pt { x: 8.0, y: 11.5 }, ui.canvas.Pt { x: 8.0, y: 15.5 }, st)
+            g.line(ui.canvas.Pt { x: 0.5, y: 8.0 }, ui.canvas.Pt { x: 4.5, y: 8.0 }, st)
+            g.line(ui.canvas.Pt { x: 11.5, y: 8.0 }, ui.canvas.Pt { x: 15.5, y: 8.0 }, st)
+            g.arc(mid, 0.8, 0.0, 6.28318, ui.canvas.StrokeStyle { width: if stage == .Asking { 3.4 } else { 1.6 }, ink })
+        }
+    })
+}
+
+// ---------- the panel ----------
+
+priv fn tab(label: str, on: bool, page: Page, mut v: ui.View<Msg>) {
+    v.col(label, ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
+        v.on_click(Msg.Go(page))
+        v.text("t", label, live(11.0, if on { WHITE } else { GRAY }, WHITE, mut v))
+        v.rect("u", ui.Box { h: .Fixed { pt: if on { 2.0 } else { 1.0 } }, style: v.style(ui.Style { bg: .Some(c(if on { RED } else { LINE }, 1.0)) }) })
     }
 }
 
 priv fn panel(s: Island, reveal: f32, mut v: ui.View<Msg>) {
-    let inner = open_w(s.screen) - 24.0
-    v.col("panel", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 2.0, bottom: 14.0 }, style: v.style(ui.Style { opacity: reveal }) }) { mut v =>
-        hero(s, inner, mut v)
-        if s.music.ok { music(s, inner, mut v) }
-        ports(s, mut v)
-        v.row("foot", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            v.text("az", if s.az.is_empty() { "az ▸ not logged in" } else { "az ▸ ${clip(s.az, 34)}" }, mono(10.0, GRAY, mut v))
+    let inner = open_w(s.screen) - 32.0
+    let agents = s.page != .Music && s.page != .System && s.page != .Accounts
+    v.col("panel", ui.Box { h: .Fill, gap: 11.0, pad: ui.Insets { left: 16.0, right: 16.0, top: 5.0, bottom: 12.0 }, style: v.style(ui.Style { opacity: reveal }) }) { mut v =>
+        v.row("tabs", ui.Box { h: .Fixed { pt: 22.0 }, align: .Start, gap: 16.0 }) { mut v =>
+            tab(if s.agents.is_empty() { "AGENTS" } else { "AGENTS [${s.agents.len()}]" }, agents, .Agents, mut v)
+            tab("MUSIC", s.page == .Music, .Music, mut v)
+            tab("SYSTEM", s.page == .System, .System, mut v)
+            tab("ACCOUNTS", s.page == .Accounts, .Accounts, mut v)
             v.space()
-            v.text("q", "⌥space", mono(10.0, 0x55555au32, mut v))
-            ui.kit.icon_button(mut v, "quit", "Quit Dev Island", "power", .Sm, .Ghost, .Dark, Msg.Quit)
+            v.text("clock", s.clock, mono(11.0, SOFT, mut v))
+        }
+        match s.page {
+            .Agents => home(s, inner, mut v)
+            .Agent => agent(s, mut v)
+            .Folders => folders(s, mut v)
+            .Models => models(s, mut v)
+            .Accounts => accounts(s, mut v)
+            .Music => music(s, inner, mut v)
+            .System => system(s, inner, mut v)
         }
     }
 }
 
-/// Live blood texture with the clock and machine load written over it.
-priv fn hero(s: Island, w: f32, mut v: ui.View<Msg>) {
-    let h = HERO_H.to_f32() * w / HERO_W.to_f32()
-    v.stack("hero", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style {
-        radius: 12.0, clip_children: true, border_w: 1.0, border: .Some(c(LINE, 1.0))
+/// The site's command box: a red marker, a field, and what Enter does.
+priv fn prompt(key: str, hint: str, f: ui.TextField, verb: str, task: bool, mut v: ui.View<Msg>) {
+    let ready = !f.value.trim().is_empty()
+    v.row(key, ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, gap: 6.0, pad: ui.Insets { left: 10.0, right: 7.0, top: 0.0, bottom: 0.0 }, style: v.style(ui.Style {
+        bg: .Some(c(BOX, 1.0)), border_w: 1.0, border: .Some(c(if ready { RED } else { LINE }, 1.0))
     }) }) { mut v =>
-        v.image("tex", ui.Size { w, h }, s.tex_hero)
-        v.row("over", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
-            v.col("l", ui.Box { w: .Hug, gap: 0.0 }) { mut v =>
-                v.text("brand", "blood/island", mono(10.0, PALE, mut v))
-                v.text("clock", s.clock, mono(26.0, WHITE, mut v))
-            }
-            v.space()
-            v.col("r", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
-                v.text("cpu", "cpu ${pct(s.cpu)}", mono(11.0, WHITE, mut v))
-                if s.mem_total > 0 { v.text("mem", "mem ${gb(s.mem_used)}/${gb(s.mem_total)}G", mono(11.0, WHITE, mut v)) }
+        v.text("m", "▸", mono(12.0, RED, mut v))
+        v.text_field("f", hint, f, ui.FieldSpec {
+            h: .Fixed { pt: 28.0 }
+            font: .Some(ui.Font { size_pt: 12.0, face: ui.FACE_MONO })
+            style: v.style(ui.Style { bg: .Some(c(BOX, 1.0)), color: .Some(c(if f.value.is_empty() { GRAY } else { WHITE }, 1.0)), caret_ink: .Some(c(RED, 1.0)) })
+        }, |move change| if task { Msg.EditTask(move change) } else { Msg.EditReply(move change) })
+        if ready { action("go", verb, mut v, Msg.Submit) }
+    }
+}
+
+priv fn setting(key: str, name: str, value: str, mut v: ui.View<Msg>, move msg: Msg) {
+    v.row(key, ui.Box { w: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+        v.on_click(move msg)
+        v.text("n", name, mono(10.5, GRAY, mut v))
+        v.text("v", value, live(10.5, HOT, WHITE, mut v))
+    }
+}
+
+priv fn model_name(s: Island) -> str {
+    for m in s.hub.models { if m.sel == s.model || s.model.is_empty() { return m.name.clone() } }
+    if s.model.is_empty() { "default" } else { base(s.model) }
+}
+
+priv fn home(s: Island, w: f32, mut v: ui.View<Msg>) {
+    prompt("task", "what should an agent do?", s.task, "RUN", true, mut v)
+    v.row("set", ui.Box { align: .Center, gap: 14.0 }) { mut v =>
+        setting("in", "in", "${clip(if s.dir.is_empty() { "…" } else { base(s.dir) }, 18)} ↗", mut v, Msg.Go(.Folders))
+        setting("with", "with", "${clip(model_name(s), 18)} ↗", mut v, Msg.Go(.Models))
+        v.space()
+        setting("ask", "commands", if s.ask_first { "ask first" } else { "run freely" }, mut v, Msg.FlipAsk)
+    }
+    if s.agents.is_empty() {
+        hero(s, w, mut v)
+        v.text("tip", "each task runs as its own agent, in the background.", mono(11.0, GRAY, mut v))
+        v.space()
+    } else {
+        v.scroll("list", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
+            for i in 0..s.agents.len() { agent_row(s, s.agents[s.agents.len() - 1 - i], mut v) }
+        }
+    }
+    if s.music.ok { mini_music(s, w, mut v) }
+}
+
+priv fn stage_word(a: Agent) -> str {
+    match a.stage {
+        .Starting => "starting"
+        .Working => ago(a.secs)
+        .Asking => "ASKS YOU"
+        .Done => "done ${ago(a.secs)}"
+        .Stopped => "stopped"
+        .Failed => "failed"
+    }
+}
+
+priv fn agent_row(s: Island, a: Agent, mut v: ui.View<Msg>) {
+    let sub = if a.stage == .Failed { a.error.clone() } else if busy_stage(a.stage) { a.doing.clone() } else { html_text(a.text) }
+    v.row("a${a.id}", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(6.0, 5.0), style: row_style(mut v) }) { mut v =>
+        v.on_click(Msg.OpenAgent(a.id))
+        reticle("r", a.stage, s.phase * 6.0, mut v)
+        v.col("t", ui.Box { gap: 2.0 }) { mut v =>
+            v.text("task", clip(a.task, 40), mono(12.0, WHITE, mut v))
+            v.text("sub", clip("${base(a.dir)} / $sub", 48), mono(10.0, GRAY, mut v))
+        }
+        if a.stage == .Asking || (!busy_stage(a.stage) && !a.seen) {
+            stamp("st", if a.stage == .Asking { "ASKS YOU" } else if a.stage == .Done { "DONE" } else { "LOOK" }, mut v)
+        } else {
+            v.text("st", stage_word(a), mono(10.5, SOFT, mut v))
+        }
+    }
+}
+
+priv fn agent(s: Island, mut v: ui.View<Msg>) {
+    let .Some(i) = agent_ix(s, s.sel) else { return }
+    let a = s.agents[i]
+    v.row("head", ui.Box { align: .Center, gap: 9.0 }) { mut v =>
+        reticle("r", a.stage, s.phase * 6.0, mut v)
+        v.col("t", ui.Box { gap: 2.0 }) { mut v =>
+            v.text("task", clip(a.task, 40), mono(12.0, WHITE, mut v))
+            v.text("sub", "${clip(base(a.dir), 22)} / ${stage_word(a)}", mono(10.0, GRAY, mut v))
+        }
+        if busy_stage(a.stage) { link("stop", "stop", SOFT, mut v, Msg.Stop(a.id)) }
+        link("end", "close ×", HOT, mut v, Msg.Dismiss(a.id))
+    }
+    if a.ask is .Some(d) {
+        question_view(s, d, mut v)
+        return
+    }
+    v.scroll("out", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+        if !a.error.is_empty() { v.text_box("err", a.error, .Fill, .Hug, mono(11.5, HOT, mut v)) }
+        if !a.text.is_empty() { v.text_box("text", a.text, .Fill, .Hug, mono(11.5, SOFT, mut v)) }
+        if busy_stage(a.stage) { v.text_box("doing", "▸ ${clip(a.doing, 160)}", .Fill, .Hug, mono(11.0, HOT, mut v)) }
+    }
+    if a.slot >= 0 {
+        prompt("reply", if a.stage == .Working { "steer it" } else { "follow up" }, s.reply, "SEND", false, mut v)
+    }
+}
+
+/// One question at a time: an approval, a menu, or a field of a form.
+priv fn question_view(s: Island, d: Dialog, mut v: ui.View<Msg>) {
+    let f = d.fields[d.at]
+    v.scroll("q", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        stamp("kind", if d.approval { "ALLOW THIS?" } else if d.fields.len() > 1 { "QUESTION ${d.at + 1}/${d.fields.len()}" } else { "QUESTION" }, mut v)
+        if d.at == 0 && !d.intro.is_empty() && d.intro != f.question { v.text_box("intro", d.intro, .Fill, .Hug, mono(11.0, SOFT, mut v)) }
+        v.text_box("ask", f.question, .Fill, .Hug, mono(12.0, WHITE, mut v))
+        v.col("opts", ui.Box { gap: 1.0 }) { mut v =>
+            for i in 0..f.choices.len() {
+                let ch = f.choices[i]
+                v.row_ix(i, ui.Box { gap: 8.0, pad: ui.Insets.xy(6.0, 5.0), style: row_style(mut v) }) { mut v =>
+                    v.on_click(Msg.Pick(i))
+                    v.text("m", if d.answer != .Form { "▸" } else if ch.on { "■" } else { "□" }, mono(11.5, RED, mut v))
+                    v.text_box("l", ch.label, .Fill, .Hug, live(11.5, if ch.on { WHITE } else { SOFT }, WHITE, mut v))
+                }
             }
         }
+    }
+    if !s.warn.is_empty() { v.text("warn", s.warn, mono(10.5, HOT, mut v)) }
+    let last = d.at + 1 == d.fields.len()
+    if takes_text(d) {
+        prompt("reply", if f.kind == .Text { "your answer" } else { "or your own answer" }, s.reply, if last { "SEND" } else { "NEXT" }, false, mut v)
+    }
+    v.row("acts", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+        if d.answer == .Form && s.reply.value.trim().is_empty() { action("send", if last { "SEND" } else { "NEXT" }, mut v, Msg.Submit) }
+        v.space()
+        link("skip", if d.approval { "dismiss" } else { "skip" }, GRAY, mut v, Msg.Skip)
+    }
+}
+
+/// A page that picks one thing and returns.
+priv fn pick_row(i: u64, label: str, note: str, on: bool, mut v: ui.View<Msg>, move msg: Msg) {
+    v.row_ix(i, ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(6.0, 5.0), style: row_style(mut v) }) { mut v =>
+        v.on_click(move msg)
+        v.text("m", if on { "■" } else { "□" }, mono(11.0, RED, mut v))
+        v.text("l", clip(label, 30), live(12.0, if on { WHITE } else { SOFT }, WHITE, mut v))
+        v.space()
+        v.text("n", note, mono(10.0, GRAY, mut v))
+    }
+}
+
+priv fn folders(s: Island, mut v: ui.View<Msg>) {
+    v.row("h", ui.Box { align: .Center }) { mut v =>
+        v.text("t", "where should it work?", mono(11.0, SOFT, mut v))
+        v.space()
+        link("back", "back", GRAY, mut v, Msg.Back)
+    }
+    v.scroll("dirs", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
+        for i in 0..s.dirs.len() {
+            let dir = s.dirs[i]
+            let up = dir[0..dir.len() - base(dir).len()].clone()
+            pick_row(i, base(dir), clip(up, 30), dir == s.dir, mut v, Msg.SetFolder(i))
+        }
+    }
+}
+
+priv fn models(s: Island, mut v: ui.View<Msg>) {
+    v.row("h", ui.Box { align: .Center }) { mut v =>
+        v.text("t", "which model?", mono(11.0, SOFT, mut v))
+        v.space()
+        link("back", "back", GRAY, mut v, Msg.Back)
+    }
+    if s.hub.models.is_empty() { v.text("none", if s.hub.slot >= 0 { "asking omp…" } else { "no models. connect an account first." }, mono(11.0, GRAY, mut v)) }
+    v.scroll("models", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
+        for i in 0..s.hub.models.len() {
+            let m = s.hub.models[i]
+            let provider = m.sel[0..m.sel.find("/") ?? 0].clone()
+            pick_row(i, m.name, provider, m.sel == s.model || (s.model.is_empty() && i == 0), mut v, Msg.SetModel(i))
+        }
+    }
+}
+
+priv fn accounts(s: Island, mut v: ui.View<Msg>) {
+    if s.hub.ask is .Some(d) {
+        question_view(s, d, mut v)
+        return
+    }
+    v.text("t", if s.hub.note.is_empty() { "agents run on the plans you already pay for." } else { clip(s.hub.note, 60) }, mono(11.0, if s.hub.note.is_empty() { SOFT } else { HOT }, mut v))
+    if s.hub.providers.is_empty() { v.text("wait", "asking omp…", mono(11.0, GRAY, mut v)) }
+    v.scroll("plans", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
+        for i in 0..s.hub.providers.len() {
+            let p = s.hub.providers[i]
+            v.row_ix(i, ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(6.0, 6.0), style: row_style(mut v) }) { mut v =>
+                v.on_click(Msg.Login(i))
+                reticle("r", if s.hub.login == p.id { .Working } else if p.on { .Done } else { .Stopped }, s.phase * 6.0, mut v)
+                v.text("n", clip(p.name, 38), live(12.0, if p.on { WHITE } else { SOFT }, WHITE, mut v))
+                v.space()
+                if s.hub.login == p.id {
+                    v.text("s", "waiting", mono(10.5, HOT, mut v))
+                } else if p.on {
+                    v.text("s", "connected", mono(10.5, SOFT, mut v))
+                } else {
+                    v.text("s", "connect ↗", mono(10.5, HOT, mut v))
+                }
+            }
+        }
+    }
+}
+
+// ---------- music ----------
+
+/// Stippled ink over hatching. With `send`, a press reports how far along it landed.
+priv fn meter(key: str, s: Island, w: f32, frac: f32, mut v: ui.View<Msg>, send: |f32| -> Msg) {
+    let h = BAR_H.to_f32() * 2.0
+    // Textures are printed at one size and clipped, so the grain never stretches.
+    let full = ui.Size { w: BAR_W.to_f32() * 2.0, h }
+    let clipped = v.style(ui.Style { clip_children: true })
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: clipped }) { mut v =>
+        v.image("hatch", full, s.tex_hatch)
+        v.row("ink", ui.Box { w: .Fixed { pt: w * std.f32.clamp(frac, 0.0, 1.0) }, h: .Fixed { pt: h }, style: clipped }) { mut v =>
+            v.image("i", full, s.tex_ink)
+        }
+    }
+    v.on_input { move ev =>
+        match ev.kind {
+            .Down { .. } => ui.Reply.Send(send(ev.x / std.f32.max(ev.rect.w, 1.0)))
+            _ => ui.Reply.Pass
+        }
+    }
+}
+
+priv fn progress(m: Music) -> f32 { if m.dur_s > 0 { m.pos_s.to_f32() / m.dur_s.to_f32() } else { 0.0 } }
+
+priv fn icon(key: str, name: str, label: str, on: bool, mut v: ui.View<Msg>, move msg: Msg) {
+    ui.kit.icon_button(mut v, key, label, name, .Sm, if on { .Primary } else { .Ghost }, .Dark, move msg)
+}
+
+/// Now playing, one line at the foot of the agents page.
+priv fn mini_music(s: Island, w: f32, mut v: ui.View<Msg>) {
+    let m = s.music
+    v.row("mini", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+        v.row("go", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.on_click(Msg.Go(.Music))
+            eq(s, mut v)
+            v.text("t", clip(m.track, 24), live(11.0, WHITE, HOT, mut v))
+            v.text("a", clip(m.artist, 16), mono(10.5, GRAY, mut v))
+        }
+        icon("prev", "backward.fill", "Previous", false, mut v, Msg.Play(.Previous))
+        icon("pp", if m.playing { "pause.fill" } else { "play.fill" }, if m.playing { "Pause" } else { "Play" }, false, mut v, Msg.Play(.PlayPause))
+        icon("next", "forward.fill", "Next", false, mut v, Msg.Play(.Next))
     }
 }
 
 priv fn music(s: Island, w: f32, mut v: ui.View<Msg>) {
     let m = s.music
-    let frac = if m.dur_s > 0 { std.f32.clamp(m.pos_s.to_f32() / m.dur_s.to_f32(), 0.0, 1.0) } else { 0.0 }
-    v.col("music", ui.Box { gap: 6.0 }) { mut v =>
-        v.row("m", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.col("t", ui.Box { gap: 1.0 }) { mut v =>
-                v.text("track", clip(m.track, 34), mono(12.0, WHITE, mut v))
-                v.text("artist", "${clip(m.artist, 26)}  ${mss(m.pos_s)}/${mss(m.dur_s)}", mono(10.0, GRAY, mut v))
+    if !m.ok {
+        hero(s, w, mut v)
+        v.text("off", "Spotify isn't playing. open it and it shows up here.", mono(11.0, GRAY, mut v))
+        return
+    }
+    let side: f32 = 168.0
+    let tw = w - side - 18.0
+    v.row("now", ui.Box { gap: 18.0 }) { mut v =>
+        v.stack("cover", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, style: v.style(ui.Style { bg: .Some(c(BOX, 1.0)), clip_children: true }) }) { mut v =>
+            if !s.tex_art.is_none() { v.image("art", ui.Size { w: side, h: side }, s.tex_art) }
+        }
+        v.col("info", ui.Box { h: .Fixed { pt: side }, gap: 5.0 }) { mut v =>
+            stamp("st", if m.playing { "PLAYING" } else { "PAUSED" }, mut v)
+            v.text_box("track", clip(m.track, 44), .Fill, .Hug, mono(16.0, WHITE, mut v))
+            v.text("artist", clip(m.artist, 30), mono(11.5, SOFT, mut v))
+            v.text("album", clip(m.album, 32), mono(10.5, GRAY, mut v))
+            v.space()
+            v.row("vol", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                v.text("l", "vol", mono(10.5, GRAY, mut v))
+                meter("m", s, tw - 66.0, m.volume.to_f32() / 100.0, mut v, |f| Msg.Volume(f))
+                v.text("n", "${m.volume}", mono(10.5, SOFT, mut v))
             }
-            ui.kit.icon_button(mut v, "prev", "Previous", "backward.fill", .Sm, .Ghost, .Dark, Msg.Music(0))
-            ui.kit.icon_button(mut v, "pp", if m.playing { "Pause" } else { "Play" }, if m.playing { "pause.fill" } else { "play.fill" }, .Sm, .Primary, .Dark, Msg.Music(1))
-            ui.kit.icon_button(mut v, "next", "Next", "forward.fill", .Sm, .Ghost, .Dark, Msg.Music(2))
         }
-        v.row("prog", ui.Box { h: .Fixed { pt: 2.0 }, style: v.style(ui.Style { bg: .Some(c(LINE, 1.0)) }) }) { mut v =>
-            v.rect("fill", ui.Box { w: .Fixed { pt: w * frac }, h: .Fill, style: v.style(ui.Style { bg: .Some(c(BLOOD, 1.0)), animate: true }) })
+    }
+    v.col("time", ui.Box { gap: 5.0 }) { mut v =>
+        meter("seek", s, w, progress(m), mut v, |f| Msg.Seek(f))
+        v.row("t", ui.Box { align: .Center }) { mut v =>
+            v.text("pos", mss(m.pos_s), mono(10.5, WHITE, mut v))
+            v.space()
+            v.text("dur", mss(m.dur_s), mono(10.5, GRAY, mut v))
         }
+    }
+    v.row("keys", ui.Box { align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
+        icon("shuf", "shuffle", "Shuffle", m.shuffle, mut v, Msg.Play(.Shuffle))
+        icon("prev", "backward.fill", "Previous", false, mut v, Msg.Play(.Previous))
+        icon("pp", if m.playing { "pause.fill" } else { "play.fill" }, if m.playing { "Pause" } else { "Play" }, true, mut v, Msg.Play(.PlayPause))
+        icon("next", "forward.fill", "Next", false, mut v, Msg.Play(.Next))
+        icon("rep", "repeat", "Repeat", m.repeat, mut v, Msg.Play(.Repeat))
     }
 }
 
-priv fn ports(s: Island, mut v: ui.View<Msg>) {
-    let row = v.style(ui.Style {
-        radius: 7.0, pad: ui.Insets.xy(6.0, 3.0)
-        hover_bg: .Some(c(WHITE, 0.06)), pressed_bg: .Some(c(WHITE, 0.10))
-    })
-    v.col("ports", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
-        v.row("h", ui.Box { align: .Center }) { mut v =>
-            v.text("t", "open ports", mono(10.0, GRAY, mut v))
-            v.space()
-            v.text("n", "${s.ports.len()}", mono(10.0, BLOOD, mut v))
-        }
-        if s.ports.is_empty() { v.text("none", "nothing listening", mono(11.0, GRAY, mut v)) }
-        v.scroll("list", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
-            for i in 0..s.ports.len() {
-                let p = s.ports[i]
-                let armed = s.armed == p.pid && p.pid != 0
-                v.row_ix(i, ui.Box { align: .Center, gap: 8.0, style: row }) { mut v =>
-                    v.row("go", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                        v.on_click(Msg.OpenPort(p.port))
-                        v.text("p", ":${p.port}", mono(12.0, PALE, mut v))
-                        v.text("c", clip(p.cmd, 16), mono(11.5, if is_background(p.cmd) { GRAY } else { WHITE }, mut v))
-                        v.text("pid", "${p.pid}", mono(10.0, 0x5f5f63u32, mut v))
-                        if p.host != "*" { v.text("h", clip(p.host, 10), mono(10.0, 0x5f5f63u32, mut v)) }
-                    }
-                    if armed {
-                        ui.kit.button(mut v, "k", "kill?", ui.kit.ButtonStyle { kind: .Danger, size: .Sm }, .Dark, Msg.Kill(p.pid))
-                    } else {
-                        ui.kit.icon_button(mut v, "k", "Stop process", "xmark", .Sm, .Ghost, .Dark, Msg.Kill(p.pid))
-                    }
+// ---------- system ----------
+
+/// The live blood texture.
+priv fn hero(s: Island, w: f32, mut v: ui.View<Msg>) {
+    v.image("hero", ui.Size { w, h: HERO_H.to_f32() * w / HERO_W.to_f32() }, s.tex_hero)
+}
+
+priv fn gauge(key: str, label: str, value: str, frac: f32, s: Island, w: f32, mut v: ui.View<Msg>) {
+    v.row(key, ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        v.text_box("l", label, .Fixed { pt: 34.0 }, .Hug, mono(11.0, SOFT, mut v))
+        meter("m", s, w - 150.0, frac, mut v, |_| Msg.Go(.System))
+        v.space()
+        v.text("v", value, mono(11.0, WHITE, mut v))
+    }
+}
+
+priv fn system(s: Island, w: f32, mut v: ui.View<Msg>) {
+    gauge("cpu", "cpu", pct(s.cpu), s.cpu, s, w, mut v)
+    if s.mem_total > 0 { gauge("mem", "mem", "${gb(s.mem_used)}/${gb(s.mem_total)}G", s.mem_used.to_f32() / s.mem_total.to_f32(), s, w, mut v) }
+    v.row("h", ui.Box { align: .Center }) { mut v =>
+        v.text("t", "open ports [${s.ports.len()}]", mono(10.5, GRAY, mut v))
+        v.space()
+        v.text("az", if s.az.is_empty() { "az: not logged in" } else { "az: ${clip(s.az, 28)}" }, mono(10.5, GRAY, mut v))
+    }
+    v.scroll("ports", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
+        for i in 0..s.ports.len() {
+            let p = s.ports[i]
+            v.row_ix(i, ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(6.0, 2.0), style: row_style(mut v) }) { mut v =>
+                v.row("go", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    v.on_click(Msg.OpenPort(p.port))
+                    v.text("p", ":${p.port}", mono(12.0, HOT, mut v))
+                    v.text("c", clip(p.cmd, 16), mono(11.5, if is_background(p.cmd) { GRAY } else { WHITE }, mut v))
+                    v.text("pid", "${p.pid}", mono(10.0, GRAY, mut v))
                 }
+                if s.armed == p.pid && p.pid != 0 { action("k", "KILL?", mut v, Msg.Kill(p.pid)) } else { link("k", "stop", GRAY, mut v, Msg.Kill(p.pid)) }
             }
         }
+    }
+    v.row("foot", ui.Box { align: .Center }) { mut v =>
+        v.text("q", "⌥space opens this anywhere", mono(10.0, GRAY, mut v))
+        v.space()
+        link("quit", "quit dev island", GRAY, mut v, Msg.Quit)
     }
 }

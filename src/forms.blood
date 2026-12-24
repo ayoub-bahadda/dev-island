@@ -1,0 +1,358 @@
+/// Questions an agent asks. omp's `ask` tool sends an HTML form; approvals and extension dialogs
+/// send plain choices. Both become a `Dialog`: a short list of fields the island shows one by one.
+namespace dev_island
+
+@derive(Copy, Eq) pub enum FieldKind { One, Many, Text }
+
+@derive(Eq) pub struct Choice {
+    value: str
+    label: str = ""
+    on: bool = false
+}
+
+@derive(Eq) pub struct Field {
+    name: str
+    kind: FieldKind
+    question: str = ""
+    choices: Vec<Choice> = []
+    /// A text field's value, or the free answer given instead of (or next to) the choices.
+    text: str = ""
+    required: bool = false
+    number: bool = false
+}
+
+/// How the reply is spelled on the wire.
+@derive(Copy, Eq) pub enum Answer { Value, Confirm, Form }
+
+@derive(Eq) pub struct Dialog {
+    id: str
+    answer: Answer
+    /// Text shown above the questions.
+    intro: str = ""
+    fields: Vec<Field> = []
+    /// The field on screen.
+    at: u64 = 0
+    approval: bool = false
+}
+
+// ---------- HTML ----------
+
+/// Decodes the entities omp's forms use and folds runs of white space.
+pub fn html_text(raw: str) -> str {
+    let s = raw.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ").replace("&amp;", "&")
+    let out: str = ""
+    let gap = false
+    let from: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 32u8 || b == 10u8 || b == 9u8 || b == 13u8 {
+            if i > from {
+                if gap { out.push(" ") }
+                out.push(s[from..i])
+                gap = true
+            }
+            from = i + 1
+        }
+    }
+    if s.len() > from {
+        if gap { out.push(" ") }
+        out.push(s[from..s.len()])
+    }
+    out
+}
+
+priv fn is_name_byte(b: u8) -> bool {
+    (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 95u8
+}
+
+priv fn is_space(b: u8) -> bool { b == 32u8 || b == 10u8 || b == 9u8 || b == 13u8 }
+
+/// Attribute `key` of the tag body `tag` (`input type="radio" checked`); `""` for a bare one.
+pub fn attr(tag: str, key: str) -> Option<str> {
+    let n = tag.len()
+    let i: u64 = 0
+    while i < n && !is_space(tag.byte(i)) { i += 1 }
+    while i < n {
+        while i < n && !is_name_byte(tag.byte(i)) { i += 1 }
+        let start = i
+        while i < n && is_name_byte(tag.byte(i)) { i += 1 }
+        let name = tag[start..i].clone()
+        while i < n && is_space(tag.byte(i)) { i += 1 }
+        let value: str = ""
+        if i < n && tag.byte(i) == 61u8 {
+            i += 1
+            while i < n && is_space(tag.byte(i)) { i += 1 }
+            if i < n && (tag.byte(i) == 34u8 || tag.byte(i) == 39u8) {
+                let q = tag.byte(i)
+                i += 1
+                let from = i
+                while i < n && tag.byte(i) != q { i += 1 }
+                value = tag[from..i].clone()
+                if i < n { i += 1 }
+            } else {
+                let from = i
+                while i < n && !is_space(tag.byte(i)) { i += 1 }
+                value = tag[from..i].clone()
+            }
+        }
+        if name == key { return .Some(html_text(value)) }
+    }
+    .None
+}
+
+/// End of the tag opened at `at`, skipping `>` inside quotes.
+priv fn tag_end(s: str, at: u64) -> u64 {
+    let q: u8 = 0u8
+    let i = at
+    while i < s.len() {
+        let b = s.byte(i)
+        if q != 0u8 {
+            if b == q { q = 0u8 }
+        } else if b == 34u8 || b == 39u8 {
+            q = b
+        } else if b == 62u8 {
+            return i
+        }
+        i += 1
+    }
+    s.len()
+}
+
+priv fn field_ix(fields: Vec<Field>, name: str, kind: FieldKind) -> u64 {
+    for i in 0..fields.len() { if fields[i].name == name && fields[i].kind == kind { return i } }
+    fields.len()
+}
+
+priv struct FormScan {
+    fields: Vec<Field> = []
+    intro: str = ""
+    /// Text collected since the last structural tag.
+    buf: str = ""
+    legend: str = ""
+    para: str = ""
+    /// Field whose newest choice still waits for its label.
+    choice_of: Option<u64> = .None
+    /// Text field still without a label.
+    text_of: Option<u64> = .None
+    select_of: Option<u64> = .None
+    option_open: bool = false
+}
+
+priv fn question(p: FormScan) -> str { if p.legend.is_empty() { p.para.clone() } else { p.legend.clone() } }
+
+priv fn end_option(mut p: FormScan) {
+    if !p.option_open { return }
+    p.option_open = false
+    let label = html_text(p.buf)
+    p.buf = ""
+    if p.select_of is .Some(f) {
+        let last = p.fields[f].choices.len() - 1
+        if p.fields[f].choices[last].value.is_empty() { p.fields[f].choices[last].value = label.clone() }
+        p.fields[f].choices[last].label = label
+    }
+}
+
+priv fn add_input(mut p: FormScan, tag: str) {
+    let ty = attr(tag, "type") ?? "text"
+    let name = attr(tag, "name") ?? ""
+    if name.is_empty() || ty == "hidden" || ty == "submit" || ty == "button" || ty == "reset" { return }
+    let required = attr(tag, "required").is_some()
+    if ty == "radio" || ty == "checkbox" {
+        let kind: FieldKind = if ty == "radio" { .One } else { .Many }
+        let f = field_ix(p.fields, name, kind)
+        if f == p.fields.len() { p.fields.push(Field { name, kind, question: question(p) }) }
+        p.fields[f].required = p.fields[f].required || required
+        p.fields[f].choices.push(Choice { value: attr(tag, "value") ?? "on", on: attr(tag, "checked").is_some() })
+        p.choice_of = .Some(f)
+        p.buf = ""
+        return
+    }
+    let label = html_text(p.buf)
+    let ask = if label.is_empty() { question(p) } else { label.clone() }
+    if label.is_empty() { p.text_of = .Some(p.fields.len()) }
+    p.fields.push(Field { name, kind: .Text, question: ask, text: attr(tag, "value") ?? "", required, number: ty == "number" || ty == "range" })
+    p.buf = ""
+}
+
+/// Reads an `ask` form. `.None` when it has controls the island cannot show (a swipe deck).
+pub fn parse_form(id: str, html: str) -> Option<Dialog> {
+    if html.contains("<booldeck") { return .None }
+    let p = FormScan {}
+    let i: u64 = 0
+    while i < html.len() {
+        let lt = html.find_from("<", i) ?? html.len()
+        if lt > i { p.buf.push(html[i..lt]) }
+        if lt == html.len() { break }
+        let end = tag_end(html, lt)
+        let tag = html[lt + 1..end].clone()
+        i = std.num.min<u64>(end + 1, html.len())
+        let n: u64 = 0
+        while n < tag.len() && !is_space(tag.byte(n)) { n += 1 }
+        // `<br/>` is `br`; `</p>` stays `/p`.
+        if n > 1 && tag.byte(n - 1) == 47u8 { n -= 1 }
+        let name = tag[0..n].clone()
+        match name {
+            "input" => add_input(mut p, tag)
+            "br" => p.buf.push(" ")
+            "textarea" => {
+                let label = html_text(p.buf)
+                let close = html.find_from("</textarea", i) ?? html.len()
+                let fname = attr(tag, "name") ?? ""
+                if !fname.is_empty() {
+                    if label.is_empty() { p.text_of = .Some(p.fields.len()) }
+                    p.fields.push(Field {
+                        name: fname, kind: .Text, question: if label.is_empty() { question(p) } else { label }
+                        text: html_text(html[i..close].clone()), required: attr(tag, "required").is_some()
+                    })
+                }
+                i = close
+                p.buf = ""
+            }
+            "select" => {
+                let label = html_text(p.buf)
+                let kind: FieldKind = if attr(tag, "multiple").is_some() { .Many } else { .One }
+                p.select_of = .Some(p.fields.len())
+                p.fields.push(Field {
+                    name: attr(tag, "name") ?? "", kind, question: if label.is_empty() { question(p) } else { label }
+                    required: attr(tag, "required").is_some()
+                })
+                p.buf = ""
+            }
+            "option" => {
+                end_option(mut p)
+                if p.select_of is .Some(f) {
+                    p.fields[f].choices.push(Choice { value: attr(tag, "value") ?? "", on: attr(tag, "selected").is_some() })
+                    p.option_open = true
+                }
+                p.buf = ""
+            }
+            "/option" => end_option(mut p)
+            "/select" => {
+                end_option(mut p)
+                p.select_of = .None
+                p.buf = ""
+            }
+            "legend" | "label" | "p" | "h1" | "h2" | "h3" | "h4" | "li" => p.buf = ""
+            "/legend" => {
+                p.legend = html_text(p.buf)
+                p.buf = ""
+            }
+            "/fieldset" => {
+                p.legend = ""
+                p.para = ""
+                p.buf = ""
+            }
+            "/label" => {
+                let label = html_text(p.buf)
+                if p.choice_of is .Some(f) {
+                    let last = p.fields[f].choices.len() - 1
+                    p.fields[f].choices[last].label = if label.is_empty() { p.fields[f].choices[last].value.clone() } else { label }
+                    p.choice_of = .None
+                    p.buf = ""
+                } else if p.text_of is .Some(f) {
+                    if !label.is_empty() { p.fields[f].question = label }
+                    p.text_of = .None
+                    p.buf = ""
+                }
+            }
+            "/p" | "/h1" | "/h2" | "/h3" | "/h4" | "/li" | "/pre" | "/tr" => {
+                let text = html_text(p.buf)
+                p.buf = ""
+                if !text.is_empty() {
+                    p.para = text.clone()
+                    if !p.intro.is_empty() { p.intro.push("\n") }
+                    p.intro.push(text)
+                }
+            }
+            _ => {}
+        }
+    }
+    for f in mut p.fields {
+        for ch in mut f.choices { if ch.label.is_empty() { ch.label = ch.value.clone() } }
+    }
+    if p.fields.is_empty() { return .None }
+    .Some(Dialog { id: id.clone(), answer: .Form, intro: p.intro.clone(), fields: p.fields.clone() })
+}
+
+// ---------- answering ----------
+
+/// A question with fixed choices, answered with the choice's text.
+pub fn choice_dialog(id: str, title: str, options: Vec<str>, answer: Answer, approval: bool) -> Dialog {
+    let choices: Vec<Choice> = []
+    for o in options { choices.push(Choice { value: o.clone(), label: o.clone() }) }
+    Dialog { id: id.clone(), answer, approval, fields: [Field { name: "value", kind: .One, question: title.clone(), choices, required: true }] }
+}
+
+pub fn text_dialog(id: str, title: str, preset: str) -> Dialog {
+    Dialog { id: id.clone(), answer: .Value, fields: [Field { name: "value", kind: .Text, question: title.clone(), text: preset.clone() }] }
+}
+
+/// Turns choice `i` on (or flips it, when several may be on).
+pub fn pick(mut f: Field, i: u64) {
+    if i >= f.choices.len() { return }
+    if f.kind == .Many {
+        f.choices[i].on = !f.choices[i].on
+        return
+    }
+    for k in 0..f.choices.len() { f.choices[k].on = k == i }
+    f.text = ""
+}
+
+/// omp accepts a free answer next to two or more choices.
+pub fn takes_text(d: Dialog) -> bool {
+    let f = d.fields[d.at]
+    f.kind == .Text || (d.answer == .Form && f.choices.len() >= 2)
+}
+
+/// Why field `f` can't be sent yet (`""` when it can).
+pub fn problem(f: Field) -> str {
+    let on = for ch in f.choices { if ch.on { break true } } else { false }
+    let text = f.text.trim()
+    if f.required && !on && text.is_empty() { return "needs an answer" }
+    if f.number && !text.is_empty() {
+        let ok = try {
+            let _ = std.num.parse_f64(text)?
+            true
+        } catch { std.Malformed { .. } => false }
+        if !ok { return "needs a number" }
+    }
+    ""
+}
+
+priv fn js(s: str) -> str { std.json.encode(s) }
+
+priv fn form_value(f: Field) -> str {
+    let text = f.text.trim()
+    if f.kind == .Text { return if f.number && !text.is_empty() { text } else { js(f.text) } }
+    let vals: Vec<str> = []
+    for ch in f.choices { if ch.on { vals.push(js(ch.value)) } }
+    if f.kind == .One { return if !text.is_empty() { js(text) } else if vals.is_empty() { "" } else { vals[0].clone() } }
+    if !text.is_empty() { vals.push(js(text)) }
+    // A lone checkbox sends its value; a group always sends a list.
+    if f.choices.len() < 2 { return if vals.is_empty() { "" } else { vals[0].clone() } }
+    "[${std.text.join(vals, ",")}]"
+}
+
+/// The `extension_ui_response` line that answers `d`.
+pub fn reply_line(d: Dialog) -> str {
+    let head = "{\"type\":\"extension_ui_response\",\"id\":${js(d.id)}"
+    let f = d.fields[0]
+    match d.answer {
+        .Confirm => "${head},\"confirmed\":${f.choices[0].on}}\n"
+        .Value => {
+            let v = f.text.clone()
+            for ch in f.choices { if ch.on { v = ch.value.clone() } }
+            "${head},\"value\":${js(v)}}\n"
+        }
+        .Form => {
+            let parts: Vec<str> = []
+            for x in d.fields {
+                let v = form_value(x)
+                if !v.is_empty() { parts.push("${js(x.name)}:$v") }
+            }
+            "${head},\"data\":{${std.text.join(parts, ",")}}}\n"
+        }
+    }
+}
+
+pub fn cancel_line(id: str) -> str { "{\"type\":\"extension_ui_response\",\"id\":${js(id)},\"cancelled\":true}\n" }

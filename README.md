@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/banner.png" alt="dev island: a dynamic island for developers, written in Blood" width="100%">
+  <img src="docs/banner.png" alt="dev island: your coding agents, in the notch, written in Blood" width="100%">
 </p>
 
 <p align="center">
@@ -11,8 +11,8 @@
 </p>
 
 <p align="center">
-  <b>The notch, put to work.</b> Open ports, music, machine load and your cloud context,<br>
-  one hover away and drawn on the GPU in pure <a href="https://github.com/anomalyco/blood">Blood</a>.
+  <b>The notch, put to work.</b> Start coding agents on the subscriptions you already pay for,<br>
+  answer and steer them from the notch. Drawn on the GPU in pure <a href="https://github.com/anomalyco/blood">Blood</a>.
 </p>
 
 <p align="center">
@@ -29,32 +29,32 @@
 
 <table>
 <tr>
-<td width="55%" valign="top">
-<img src="docs/island-open.png" alt="Dev Island open" width="100%">
-</td>
-<td valign="top">
-
-**🩸 Live blood**<br>
-Dithered metaballs in the [blood-lang.org](https://blood-lang.org) style, animated only while open.
-
-**🔌 Open ports**<br>
-Every listening TCP port with its process, pid and address, your own servers first. Click a
-row to open `localhost:PORT`; press ✕ twice to stop the process.
-
-**🎧 Spotify**<br>
-Track, progress, previous / play-pause / next.
-
-**📈 Machine load**<br>
-CPU and memory straight from Mach counters.
-
-**☁️ Azure context**<br>
-The active `az` subscription, so `terraform apply` hits the one you meant.
-
-</td>
+<td width="50%"><img src="docs/island-agents.png" alt="Three agents: one asking, one working, one done"></td>
+<td width="50%"><img src="docs/island-ask.png" alt="An agent asking to run a command"></td>
+</tr>
+<tr>
+<td valign="top"><b>Agents.</b> Type a task, pick a folder and a model, press Enter. Each task is its own <a href="https://omp.sh">omp</a> agent running in the background.</td>
+<td valign="top"><b>Answers.</b> Approve commands and answer questions without leaving what you're doing. The closed notch blinks <code>ASKS</code> when one is waiting.</td>
+</tr>
+<tr>
+<td><img src="docs/island-reply.png" alt="An agent's reply with a follow-up box"></td>
+<td><img src="docs/island-accounts.png" alt="Subscriptions, connected and not"></td>
+</tr>
+<tr>
+<td valign="top"><b>Steering.</b> Read the reply, follow up, redirect it mid-run, or stop it.</td>
+<td valign="top"><b>Accounts.</b> Sign in to Claude, ChatGPT, Copilot, Gemini, Cursor and others in your browser. No API keys.</td>
+</tr>
+<tr>
+<td><img src="docs/island-music.png" alt="Spotify with halftone cover art"></td>
+<td><img src="docs/island-system.png" alt="CPU, memory and open ports"></td>
+</tr>
+<tr>
+<td valign="top"><b>Spotify.</b> Covers printed in three inks. Click the bars to seek and set the volume; shuffle, repeat, skip.</td>
+<td valign="top"><b>System.</b> CPU, memory, the active Azure subscription, and every open port: click to open it, stop its process in two clicks.</td>
 </tr>
 </table>
 
-Closed, it hugs the notch and keeps the essentials in view, using about 0.2% CPU:
+Closed, it hugs the notch and shows how many agents are working:
 
 <p align="center">
   <img src="docs/island-closed.png" alt="Dev Island closed around the notch" width="341">
@@ -62,7 +62,8 @@ Closed, it hugs the notch and keeps the essentials in view, using about 0.2% CPU
 
 ## Install
 
-> Requires macOS 15+ on Apple Silicon.
+> Requires macOS 15+ on Apple Silicon. Agents need [omp](https://omp.sh) installed; Spotify and
+> the system page work without it.
 
 **Download.** Grab `dev-island-<version>-macos-arm64.zip` from [Releases](../../releases), unzip
 it and drag **Dev Island.app** into `~/Applications`. The build is not notarized, so clear the
@@ -89,38 +90,41 @@ To have it start with your Mac, add it under **System Settings → General → L
 | | |
 |---|---|
 | **Peek** | hover the island |
-| **Keep open / close** | click the strip, or <kbd>⌥</kbd> <kbd>Space</kbd> from anywhere |
-| **Open a port** | click its row |
-| **Stop a process** | ✕ then **kill?** |
-| **Quit** | ⏻ bottom right |
+| **Open / close** | click the strip, or <kbd>⌥</kbd> <kbd>Space</kbd> from anywhere |
+| **Start an agent** | type a task, <kbd>Enter</kbd> |
+| **Go back / close** | <kbd>Esc</kbd> |
+| **Steer or follow up** | open the agent, type, <kbd>Enter</kbd> |
+| **Let agents run commands unasked** | click **commands ask first**; applies to agents you start afterwards |
+| **Stop a port's process** | **stop**, then **KILL?** |
+| **Quit** | bottom right of SYSTEM. Agents end with it; their sessions stay in omp (`omp --resume`) |
 
-The first time it reads Spotify, macOS asks whether Dev Island may control Spotify. If you
-decline, the music row stays hidden. Nothing else needs a permission.
+With **ask first**, agents read and edit files on their own and ask before running commands. With
+**run freely** they ask for nothing, so use it on work you can throw away.
+
+macOS asks once before Dev Island may control Spotify, and again the first time an agent works in
+a protected folder such as Desktop or Documents.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    subgraph loop["run loop · main.blood"]
-        U["update<br><i>pure</i>"] -- "Island.fx" --> E["effects"]
-    end
-    E -- "every tick" --> N["native/<br>Mach CPU · memory"]
-    E -- "background" --> P["lsof · osascript<br>→ $TMPDIR files"]
-    P -. "next tick" .-> E
-    E --> W["place_mac.m<br>notch-centred panel"]
+    U["update<br><i>pure</i>"] -- "Island.fx" --> E["main.blood<br>effects"]
+    E -- "JSON lines" --> A["native/agent_mac.c<br>pipes"]
+    A <--> O["omp --mode rpc-ui<br>one per agent"]
+    O -- "events, questions" --> A
+    A -- "agents.blood · forms.blood<br><i>pure</i>" --> U
+    E -- "background" --> P["lsof · osascript · curl"]
     U --> V["view.blood<br>ui · GPU"]
-    T["texture.blood<br>metaballs + dither"] --> V
 ```
 
-- **Pure core.** `update` never does I/O. It records requests in `Island.fx` (open a URL, kill
-  a pid, ask Spotify), and the loop carries them out. That keeps the behaviour testable without
-  a window.
-- **Never blocks.** `lsof` and AppleScript run in the background and write to temp files that
-  the next tick reads. A slow Spotify reply can't freeze the island.
-- **Notch-exact.** The panel is placed natively and centred on the camera housing (which isn't
-  always centred on the screen). Without a notch, it centres on the menu bar.
-- **Cheap at rest.** No continuous animations while closed. Probes slow down when you're not
-  looking.
+- **Pure core.** `update` and the omp protocol never do I/O. They record requests in `Island.fx`,
+  and the loop carries them out, so agent runs, approvals and forms are tested without a window.
+- **Never blocks.** Agent pipes are non-blocking and wake the loop only when there is something to
+  read. `lsof`, AppleScript and downloads run in the background.
+- **Forms, natively.** omp's `ask` questions are HTML forms. `forms.blood` parses them into
+  fields the island shows one at a time. One it can't show is declined, never left hanging.
+- **Notch-exact.** The panel is centred on the camera housing, which isn't always centred on the
+  screen. Without a notch, it centres on the menu bar.
 
 ## Develop
 
@@ -137,19 +141,20 @@ make dist         # zipped .app in build/
 dev-island/
 ├── src/
 │   ├── model.blood        state, parsers, geometry, update (pure)
+│   ├── agents.blood       the omp protocol: lines in, lines out (pure)
+│   ├── forms.blood        questions, HTML form parsing, answers (pure)
 │   ├── view.blood         everything that is drawn
-│   ├── texture.blood      blood metaballs, shading, ordered dither
-│   ├── sys.blood          native counters, background probes, placement
+│   ├── texture.blood      metaballs, halftone covers, stippled bars
+│   ├── sys.blood          native calls and background probes
 │   ├── main.blood         run loop and effects
-│   ├── docs.blood         renders the README images from demo data
-│   └── model_tests.blood
-├── native/                Mach counters · AppKit panel placement
+│   └── docs.blood         renders the README images from demo data
+├── native/                agent pipes · Mach counters · panel placement and focus
 ├── packaging/Info.plist   app bundle metadata
 └── docs/                  images used here
 ```
 
 The README images are rendered by the app's own `draw` from a demo state (`make screenshots`),
-so they never contain your real pids, tracks or subscriptions.
+so they never contain your real tasks, tracks or subscriptions.
 
 Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 

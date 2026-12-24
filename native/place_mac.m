@@ -4,18 +4,23 @@
 #import <AppKit/AppKit.h>
 #include <stdint.h>
 
+static NSWindow *island_window(void) {
+    for (NSWindow *win in [NSApp windows]) {
+        if ((win.styleMask & NSWindowStyleMaskTitled) == 0) return win;
+    }
+    return nil;
+}
+
 // Moves and sizes the app's first borderless window to (x, y, w, h) in screen points with a
 // bottom-left origin. Returns 1 when a window was placed.
 int32_t island_place(double x, double y, double w, double h) {
     @autoreleasepool {
-        for (NSWindow *win in [NSApp windows]) {
-            if ((win.styleMask & NSWindowStyleMaskTitled) != 0) continue;
-            NSRect want = NSMakeRect(x, y, w, h);
-            if (!NSEqualRects(win.frame, want)) [win setFrame:want display:YES animate:NO];
-            return 1;
-        }
+        NSWindow *win = island_window();
+        if (!win) return 0;
+        NSRect want = NSMakeRect(x, y, w, h);
+        if (!NSEqualRects(win.frame, want)) [win setFrame:want display:YES animate:NO];
+        return 1;
     }
-    return 0;
 }
 
 // Frame of the screen with the menu bar (x, y, w, h), its menu-bar/notch height, the notch
@@ -50,4 +55,43 @@ int32_t island_main_screen(double *out, size_t n) {
         out[6] = mid;
     }
     return 7;
+}
+
+// The ui runner opens HUD windows that refuse keyboard focus. While the island is open it must
+// accept typing. mode 0: refuse focus and hand it back to the app the user was in; 1: accept it
+// on click; 2: take it now. Returns 1 when the window took the mode.
+int32_t island_focus(int32_t mode) {
+    @autoreleasepool {
+        NSWindow *win = island_window();
+        if (!win || ![win respondsToSelector:NSSelectorFromString(@"setAllowsKey:")]) return 0;
+        BOOL was_key = win.isKeyWindow;
+        [win setValue:@(mode > 0) forKey:@"allowsKey"];
+        if (mode == 2) [win makeKeyWindow];
+        if (mode == 0 && was_key) {
+            // Ordering out is what makes AppKit return key status to the active app's window.
+            [win orderOut:nil];
+            [win orderFrontRegardless];
+        }
+        return 1;
+    }
+}
+
+// Decodes the image file at `path` into `side` x `side` RGBA texels. Returns 1 on success.
+int32_t island_image(const uint8_t *path, size_t path_n, uint8_t *out, size_t out_n, int32_t side) {
+    if (side <= 0 || out_n < (size_t)side * (size_t)side * 4) return 0;
+    @autoreleasepool {
+        NSString *p = [[NSString alloc] initWithBytes:path length:path_n encoding:NSUTF8StringEncoding];
+        NSImage *img = p ? [[NSImage alloc] initWithContentsOfFile:p] : nil;
+        CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
+        if (!cg) return 0;
+        CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(out, (size_t)side, (size_t)side, 8, (size_t)side * 4, rgb,
+                                                 (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+        CGColorSpaceRelease(rgb);
+        if (!ctx) return 0;
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+        CGContextDrawImage(ctx, CGRectMake(0, 0, side, side), cg);
+        CGContextRelease(ctx);
+        return 1;
+    }
 }

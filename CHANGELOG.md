@@ -6,6 +6,20 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
+### Added
+- Coding agents: type a task, choose a folder and model, and an omp agent runs it in the
+  background. Follow its progress, read the reply, follow up, steer it mid-run or stop it.
+- Approvals and questions from agents are answered in the island. The closed notch shows how
+  many agents are working and blinks when one needs you.
+- Accounts page to sign in with Claude, ChatGPT, Copilot, Gemini, Cursor and other subscriptions.
+- Spotify page with halftone cover art, seeking, volume, shuffle and repeat.
+
+### Changed
+- New look after blood-lang.org: black and one red, square corners, stamps, stippled bars.
+- Ports, machine load and the Azure subscription moved to the SYSTEM page. Quit is there too.
+
 ## [0.2.0] - 2026-12-24
 
 ### Added

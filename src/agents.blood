@@ -1,0 +1,305 @@
+/// Agents the island runs: one `omp --mode rpc-ui` process each, speaking JSON lines. This file
+/// is the pure half: what a line from omp changes, and the lines sent back. See `omp://rpc.md`.
+namespace dev_island
+
+@derive(Copy, Eq) pub enum Stage { Starting, Working, Asking, Done, Stopped, Failed }
+
+pub struct Agent {
+    /// Stable for the island's lifetime; `slot` is the process behind it (-1 once gone).
+    id: u64
+    slot: i32 = -1
+    task: str
+    dir: str
+    stage: Stage = .Starting
+    /// omp sent its ready frame, so the program exists and started.
+    ready: bool = false
+    /// What it is doing now ("bash make test").
+    doing: str = ""
+    /// Its latest reply, as far as it has streamed.
+    text: str = ""
+    error: str = ""
+    ask: Option<Dialog> = .None
+    /// The user has looked at it since it finished.
+    seen: bool = false
+    secs: u64 = 0
+}
+
+@derive(Eq) pub struct Provider { id: str, name: str, on: bool }
+
+@derive(Eq) pub struct Model { sel: str, name: str }
+
+/// A second omp process, alive only while it is needed to list models or sign in.
+pub struct Hub {
+    slot: i32 = -1
+    providers: Vec<Provider> = []
+    models: Vec<Model> = []
+    /// Provider being signed in (`""` none).
+    login: str = ""
+    note: str = ""
+    ask: Option<Dialog> = .None
+    /// Page omp wants opened for the login.
+    url: str = ""
+}
+
+/// Longest reply kept for display.
+priv const TEXT_CAP: u64 = 6000
+
+/// Subscription sign-ins offered, in this order. API-key providers need the terminal: omp
+/// refuses to take secrets over RPC.
+priv const SUBSCRIPTIONS: [str; 9] = [
+    "anthropic", "openai-codex", "google-ai-ultra", "github-copilot", "cursor", "xai-oauth", "kimi-code-global", "zai-coding-plan", "kiro",
+]
+
+
+/// `s` inside single quotes for a POSIX shell.
+pub fn sh_quote(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
+
+/// The shell command for one agent. An app started from Finder has a bare PATH, so the usual
+/// install locations are added.
+pub fn omp_command(model: str, ask_first: bool, save: bool) -> str {
+    let cmd = "export PATH=\"$$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$$PATH\"; exec omp --mode rpc-ui"
+    cmd.push(if ask_first { " --approval-mode write" } else { " --approval-mode yolo" })
+    if !model.is_empty() { cmd.push(" --model ${sh_quote(model)}") }
+    if !save { cmd.push(" --no-session") }
+    cmd
+}
+
+/// Only the events the island draws. Tool results and full transcripts stay in omp.
+pub const FILTER_LINE: str = "{\"type\":\"set_event_filter\",\"events\":[\"agent_start\",\"message_update\",\"tool_execution_start\"],\"messageUpdates\":\"delta\"}\n"
+pub const ABORT_LINE: str = "{\"type\":\"abort\"}\n"
+pub const HUB_LINES: str = "{\"type\":\"set_event_filter\",\"events\":[]}\n{\"type\":\"get_login_providers\"}\n{\"type\":\"get_model_picker\",\"limit\":12}\n"
+
+pub fn prompt_line(text: str, steer: bool) -> str {
+    let how = if steer { ",\"streamingBehavior\":\"steer\"" } else { "" }
+    "{\"id\":\"p\",\"type\":\"prompt\",\"message\":${js(text)}$how}\n"
+}
+
+pub fn login_line(provider: str) -> str { "{\"type\":\"login\",\"providerId\":${js(provider)}}\n" }
+
+pub fn busy_stage(s: Stage) -> bool { s == .Starting || s == .Working || s == .Asking }
+
+/// Last path component.
+pub fn base(dir: str) -> str {
+    let at = dir.rfind("/") ?? std.u64.MAX
+    if at == std.u64.MAX || at + 1 >= dir.len() { return dir.clone() }
+    dir[at + 1..dir.len()].clone()
+}
+
+// ---------- reading omp ----------
+
+/// The one argument worth showing for a tool call.
+priv fn tool_arg(args: std.json.Cursor) -> str fails { std.json.Bad } {
+    for key in ["command", "path", "pattern", "query", "url", "i"] {
+        if args.opt_field(key)? is .Some(v) {
+            if v.kind()? == .Str { return html_text(v.as_str()?) }
+        }
+    }
+    ""
+}
+
+/// The dialog in an `extension_ui_request`, or `.None` for the ones that need no answer.
+priv fn read_dialog(c: std.json.Cursor, method: str) -> Option<Dialog> fails { std.json.Bad } {
+    let id = c.str_or("id", "")?
+    let title = c.str_or("title", "")?
+    match method {
+        "select" => {
+            let options: Vec<str> = []
+            let list = c.field("options")?
+            while list.next_elem()? is .Some(o) { options.push(o.as_str()?) }
+            .Some(choice_dialog(id, title, options, .Value, c.bool_or("approval", false)?))
+        }
+        "confirm" => {
+            let msg = c.str_or("message", "")?
+            .Some(choice_dialog(id, if msg.is_empty() { title } else { "$title\n$msg" }, ["Yes", "No"], .Confirm, false))
+        }
+        "input" | "editor" => .Some(text_dialog(id, title, c.str_or("prefill", "")?))
+        _ => .None
+    }
+}
+
+priv fn failure(c: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    if c.opt_field(key)? is .Some(e) {
+        if e.kind()? == .Str { return e.as_str()? }
+        return e.str_or("message", "")?
+    }
+    ""
+}
+
+/// Login shells may print a banner before omp starts; a line that isn't an object is that.
+priv fn is_json(line: [u8]) -> bool { line.len() > 0 && line[0] == 123u8 }
+
+/// Applies one line from an agent's omp. Returns the line to send back, usually `""`.
+pub fn on_line(mut a: Agent, line: [u8]) -> str {
+    if !is_json(line) { return "" }
+    try { read_line(mut a, line)? } catch {
+        e => {
+            a.doing = "unreadable message from omp: $e"
+            ""
+        }
+    }
+}
+
+priv fn read_line(mut a: Agent, line: [u8]) -> str fails { std.json.Bad } {
+    let c = std.json.Cursor.new(line)
+    match c.str_or("type", "")? {
+        "ready" => a.ready = true
+        "agent_start" => {
+            a.stage = .Working
+            a.doing = "thinking"
+            a.seen = false
+        }
+        "tool_execution_start" => {
+            let arg = if c.opt_field("args")? is .Some(args) { tool_arg(args)? } else { "" }
+            a.doing = "${c.str_or("toolName", "")?} $arg"
+        }
+        "message_update" => {
+            let ev = c.field("assistantMessageEvent")?
+            match ev.str_or("type", "")? {
+                "text_start" => {
+                    a.text = ""
+                    a.doing = "writing"
+                }
+                "text_delta" => { if a.text.len() < TEXT_CAP { a.text.push(ev.str_or("delta", "")?) } }
+                "thinking_start" => a.doing = "thinking"
+                _ => {}
+            }
+        }
+        "extension_ui_request" => {
+            let id = c.str_or("id", "")?
+            match c.str_or("method", "")? {
+                "cancel" => {
+                    let target = c.str_or("targetId", "")?
+                    let ours = if a.ask is .Some(d) { d.id == target } else { false }
+                    if ours {
+                        a.ask = .None
+                        if a.stage == .Asking { a.stage = .Working }
+                    }
+                }
+                "form" => {
+                    let d = parse_form(id, c.str_or("html", "")?)
+                    // An unanswered form blocks the agent forever, so one we can't show is declined.
+                    if d.is_none() { return cancel_line(id) }
+                    a.ask = move d
+                    a.stage = .Asking
+                }
+                m => {
+                    let d = read_dialog(c, m)?
+                    if d.is_some() {
+                        a.ask = move d
+                        a.stage = .Asking
+                    }
+                }
+            }
+        }
+        "response" => {
+            if !c.bool_or("success", true)? {
+                a.stage = .Failed
+                a.error = failure(c, "error")?
+            } else if c.opt_field("data")? is .Some(d) {
+                // A slash command that finished without starting the agent.
+                if d.kind()? == .Object && !d.bool_or("agentInvoked", true)? { a.stage = .Done }
+            }
+        }
+        "prompt_result" => {
+            a.ask = .None
+            a.doing = ""
+            match c.str_or("status", "")? {
+                "error" => {
+                    a.stage = .Failed
+                    a.error = failure(c, "error")?
+                }
+                "aborted" => a.stage = .Stopped
+                _ => a.stage = .Done
+            }
+        }
+        "session_settled" => { if a.stage == .Working { a.stage = .Done } }
+        _ => {}
+    }
+    ""
+}
+
+/// The process closed its output.
+pub fn on_exit(mut a: Agent) {
+    a.slot = -1
+    a.ask = .None
+    if busy_stage(a.stage) {
+        a.stage = .Failed
+        a.error = if a.ready { "omp exited" } else { "omp did not start. Is it installed? (omp.sh)" }
+    }
+}
+
+/// Applies one line from the hub's omp. Returns the line to send back, usually `""`.
+pub fn on_hub_line(mut h: Hub, line: [u8]) -> str {
+    if !is_json(line) { return "" }
+    try { read_hub(mut h, line)? } catch {
+        e => {
+            h.note = "unreadable message from omp: $e"
+            ""
+        }
+    }
+}
+
+priv fn read_hub(mut h: Hub, line: [u8]) -> str fails { std.json.Bad } {
+    let c = std.json.Cursor.new(line)
+    let ty = c.str_or("type", "")?
+    if ty == "extension_ui_request" {
+        match c.str_or("method", "")? {
+            "open_url" => {
+                h.url = c.str_or("launchUrl", "")?
+                if h.url.is_empty() { h.url = c.str_or("url", "")? }
+                h.note = "finish in your browser"
+                let how = c.str_or("instructions", "")?
+                if !how.is_empty() { h.note = how }
+            }
+            "notify" => h.note = c.str_or("message", h.note)?
+            "cancel" => h.ask = .None
+            m => {
+                let d = read_dialog(c, m)?
+                if d.is_some() { h.ask = move d }
+            }
+        }
+        return ""
+    }
+    if ty != "response" { return "" }
+    let ok = c.bool_or("success", false)?
+    match c.str_or("command", "")? {
+        "login" => {
+            h.note = if ok { "signed in" } else { failure(c, "error")? }
+            h.login = ""
+            h.ask = .None
+            // Read the new state back rather than assuming it.
+            return HUB_LINES
+        }
+        "get_login_providers" => {
+            if !ok { return "" }
+            let all: Vec<Provider> = []
+            let list = c.field("data")?.field("providers")?
+            while list.next_elem()? is .Some(p) {
+                all.push(Provider { id: p.str_or("id", "")?, name: p.str_or("name", "")?, on: p.bool_or("authenticated", false)? })
+            }
+            h.providers = subscriptions(all)
+        }
+        "get_model_picker" => {
+            if !ok { return "" }
+            h.models = []
+            let list = c.field("data")?.field("rows")?
+            while list.next_elem()? is .Some(m) {
+                let id = m.str_or("id", "")?
+                h.models.push(Model { sel: "${m.str_or("provider", "")?}/$id", name: m.str_or("name", id)? })
+            }
+        }
+        _ => {}
+    }
+    ""
+}
+
+/// The subscription sign-ins among `all`: connected ones first, then `SUBSCRIPTIONS` order.
+pub fn subscriptions(all: Vec<Provider>) -> Vec<Provider> {
+    let out: Vec<Provider> = []
+    for want in [true, false] {
+        for id in SUBSCRIPTIONS {
+            for p in all { if p.id == id && p.on == want { out.push(p.clone()) } }
+        }
+    }
+    out
+}

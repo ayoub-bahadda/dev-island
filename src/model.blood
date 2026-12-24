@@ -1,14 +1,18 @@
-/// Dev Island state and its pure rules: geometry around the notch, open ports, Spotify, the
-/// Azure context and the open/close behaviour. `main.blood` and `sys.blood` do all I/O.
+/// Dev Island state and its pure rules: geometry around the notch, the pages, agents, Spotify,
+/// open ports and the open/close behaviour. `main.blood` and `sys.blood` do all I/O.
 namespace dev_island
 
 /// Width of each ear beside the notch when closed.
 pub const EAR: f32 = 78.0
-pub const OPEN_W: f32 = 440.0
+pub const OPEN_W: f32 = 460.0
 /// Height of the open panel below the menu-bar strip.
-pub const PANEL_H: f32 = 268.0
+pub const PANEL_H: f32 = 316.0
+/// Agents kept at once; each is its own omp process.
+pub const MAX_AGENTS: u64 = 12
 
 @derive(Copy, Eq) pub enum Win { Island }
+
+@derive(Copy, Eq) pub enum Page { Agents, Music, System, Accounts, Folders, Models, Agent }
 
 /// The menu-bar screen, in macOS points (origin bottom-left).
 @derive(Copy, Eq) pub struct Screen {
@@ -39,11 +43,20 @@ pub const PANEL_H: f32 = 268.0
     playing: bool = false
     track: str = ""
     artist: str = ""
+    album: str = ""
     pos_s: u64 = 0
     dur_s: u64 = 0
+    /// Cover URL.
+    art: str = ""
+    /// 0..=100.
+    volume: u64 = 0
+    shuffle: bool = false
+    repeat: bool = false
 }
 
-@derive(Copy, Eq) pub enum Msg {
+@derive(Copy, Eq) pub enum Control { Previous, PlayPause, Next, Shuffle, Repeat }
+
+pub enum Msg {
     Tick
     Anim
     Toggle
@@ -51,13 +64,41 @@ pub const PANEL_H: f32 = 268.0
     MaybeOpen(u64)
     MaybeClose(u64)
     Shrink(u64)
+    /// An agent's or the hub's pipe has something to read.
+    Pipe
+    Go(Page)
+    /// Puts the caret in the page's field, once that field is on screen.
+    FocusField
+    /// Escape: up one page, then close.
+    Back
+    /// Enter: start the task, send the reply, or answer the question on screen.
+    Submit
+    EditTask(ui.FieldChange)
+    EditReply(ui.FieldChange)
+    SetFolder(u64)
+    SetModel(u64)
+    FlipAsk
+    OpenAgent(u64)
+    Stop(u64)
+    /// Ends the agent's process and drops it from the list.
+    Dismiss(u64)
+    /// A choice of the question on screen.
+    Pick(u64)
+    /// Declines the question on screen.
+    Skip
+    Login(u64)
     OpenPort(u64)
     /// First press arms, second press on the same pid kills it.
     Kill(u64)
-    /// 0 previous, 1 play/pause, 2 next.
-    Music(u64)
+    Play(Control)
+    /// Fraction of the track.
+    Seek(f32)
+    Volume(f32)
     Quit
 }
+
+/// A line for an agent's omp, or for the hub (`agent` 0).
+@derive(Eq) pub struct Send { agent: u64, line: str }
 
 /// I/O `update` asks the run loop for.
 pub struct Fx {
@@ -68,12 +109,19 @@ pub struct Fx {
     /// AppleScript Spotify command to send (`""` none).
     music_cmd: str = ""
     refresh: bool = false
+    /// Agents to start.
+    start: Vec<u64> = []
+    send: Vec<Send> = []
+    /// Processes to end.
+    end: Vec<i32> = []
+    /// The hub is needed.
+    hub: bool = false
 }
 
 pub struct Island {
     screen: Screen = Screen {}
     open: bool = false
-    /// Opened by click or hotkey: stays open when the pointer leaves.
+    /// Opened by click or hotkey, or typed into: stays open when the pointer leaves.
     pinned: bool = false
     hover: bool = false
     /// The window is at the open size. It grows at once on open and shrinks after the close
@@ -81,6 +129,25 @@ pub struct Island {
     big: bool = false
     /// Bumped on each open/close so stale delayed messages are ignored.
     gen: u64 = 0
+    page: Page = .Agents
+
+    agents: Vec<Agent> = []
+    next_id: u64 = 1
+    /// Agent on the `Agent` page.
+    sel: u64 = 0
+    hub: Hub = Hub {}
+    task: ui.TextField = ui.TextField {}
+    reply: ui.TextField = ui.TextField {}
+    /// What `reply` is being typed for, so a new question starts with its own text.
+    reply_for: str = ""
+    /// Shown under the question when it can't be sent yet.
+    warn: str = ""
+    dirs: Vec<str> = []
+    dir: str = ""
+    /// `provider/model`, or `""` for omp's default.
+    model: str = ""
+    /// Ask before commands run; off lets agents work unattended.
+    ask_first: bool = true
 
     now_ns: u64 = 0
     ticks: u64 = 0
@@ -100,6 +167,15 @@ pub struct Island {
 
     tex_hero: ui.ImageId = ui.ImageId.none()
     tex_drop: ui.ImageId = ui.ImageId.none()
+    tex_art: ui.ImageId = ui.ImageId.none()
+    tex_ink: ui.ImageId = ui.ImageId.none()
+    tex_hatch: ui.ImageId = ui.ImageId.none()
+    /// Cover in `tex_art`.
+    art_shown: str = ""
+    /// Cover being downloaded.
+    art_asked: str = ""
+    /// Pipes the run loop watches.
+    fds: Vec<i32> = []
     fx: Fx = Fx {}
 }
 
@@ -207,19 +283,53 @@ pub fn parse_lsof(text: str) -> Vec<Port> {
     out
 }
 
-/// Reads `state|track|artist|position_s|duration_ms` from the Spotify AppleScript query;
-/// anything else (Spotify closed, permission denied) means no music.
+/// Reads the Spotify AppleScript answer: state, track, artist, album, position (s), duration
+/// (ms), artwork URL, volume, shuffling and repeating, separated by ASCII 31. Anything else
+/// (Spotify closed, permission denied) means no music.
 pub fn parse_music(text: str) -> Music {
-    let parts = text.trim().split("|")
-    if parts.len() < 5 { return Music {} }
+    let parts = text.trim().split("\u{1f}")
+    if parts.len() < 10 { return Music {} }
     Music {
         ok: true
         playing: parts[0] == "playing"
         track: parts[1].clone()
         artist: parts[2].clone()
-        pos_s: lead_num(parts[3].clone())
-        dur_s: lead_num(parts[4].clone()) / 1000
+        album: parts[3].clone()
+        pos_s: lead_num(parts[4].clone())
+        dur_s: lead_num(parts[5].clone()) / 1000
+        art: parts[6].clone()
+        volume: std.num.min<u64>(lead_num(parts[7].clone()), 100)
+        shuffle: parts[8] == "true"
+        repeat: parts[9] == "true"
     }
+}
+
+/// Folders worked in, one per line, newest first: each once.
+pub fn parse_dirs(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let dir = line.trim()
+        if dir.len() > 1 && dir.ends_with("/") { dir = dir[0..dir.len() - 1].clone() }
+        if dir.starts_with("/") && !out.contains(dir) { out.push(dir) }
+    }
+    out
+}
+
+/// File name for the cover at `url`, or `""` unless it is a plain https URL (it goes into a
+/// shell command).
+pub fn art_name(url: str) -> str {
+    if !url.starts_with("https://") || url.contains("'") { return "" }
+    let name = base(url)
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !((b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8)) { return "" }
+    }
+    name
+}
+
+/// "8s", "3m", "1h 04m".
+pub fn ago(secs: u64) -> str {
+    if secs < 60 { "${secs}s" } else if secs < 3600 { "${secs / 60}m" } else { "${secs / 3600}h ${two(secs % 3600 / 60)}m" }
 }
 
 /// The default subscription's name in `~/.azure/azureProfile.json` (`""` when none).
@@ -236,6 +346,120 @@ pub fn parse_az(text: str) -> str {
     ""
 }
 
+// ---------- agents ----------
+
+pub fn agent_ix(s: Island, id: u64) -> Option<u64> {
+    for i in 0..s.agents.len() { if s.agents[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn count(s: Island, stage: Stage) -> u64 {
+    let n: u64 = 0
+    for a in s.agents { if a.stage == stage { n += 1 } }
+    n
+}
+
+pub fn working(s: Island) -> u64 { count(s, .Starting) + count(s, .Working) }
+
+/// Finished agents the user has not looked at.
+pub fn unseen(s: Island) -> u64 {
+    let n: u64 = 0
+    for a in s.agents { if !busy_stage(a.stage) && !a.seen { n += 1 } }
+    n
+}
+
+/// The question on the current page.
+pub fn current_ask(s: Island) -> Option<Dialog> {
+    if s.page == .Accounts { return s.hub.ask.clone() }
+    if s.page != .Agent { return .None }
+    if agent_ix(s, s.sel) is .Some(i) { return s.agents[i].ask.clone() }
+    .None
+}
+
+priv fn put_ask(mut s: Island, move d: Option<Dialog>) {
+    if s.page == .Accounts {
+        s.hub.ask = move d
+    } else if agent_ix(s, s.sel) is .Some(i) {
+        if d.is_none() { s.agents[i].stage = .Working }
+        s.agents[i].ask = move d
+    }
+}
+
+/// Points the reply box at whatever it now answers. Call after anything that can change that.
+pub fn sync(mut s: Island) {
+    let want = "${s.sel}"
+    let text = ""
+    if current_ask(s) is .Some(d) {
+        want = "${d.id}/${d.at}"
+        text = d.fields[d.at].text.clone()
+    }
+    if want != s.reply_for {
+        s.reply_for = want
+        s.reply.set(text)
+        s.warn = ""
+    }
+    if s.open && s.page == .Agent {
+        if agent_ix(s, s.sel) is .Some(i) { if !busy_stage(s.agents[i].stage) { s.agents[i].seen = true } }
+    }
+}
+
+priv fn send(mut s: Island, agent: u64, move line: str) { s.fx.send.push(Send { agent, line: move line }) }
+
+priv fn start_task(mut s: Island) {
+    let task = s.task.value.trim()
+    if task.is_empty() || s.dir.is_empty() || s.agents.len() >= MAX_AGENTS { return }
+    let id = s.next_id
+    s.next_id += 1
+    s.agents.push(Agent { id, task: task.clone(), dir: s.dir.clone(), doing: "starting" })
+    s.fx.start.push(id)
+    send(mut s, id, FILTER_LINE.clone())
+    send(mut s, id, prompt_line(task, false))
+    s.task.set("")
+}
+
+/// Stores the typed text in the question on screen, then moves on or answers it.
+priv fn next_field(mut s: Island) {
+    let .Some(d) = current_ask(s) else { return }
+    if takes_text(d) { d.fields[d.at].text = s.reply.value.clone() }
+    let why = problem(d.fields[d.at])
+    if !why.is_empty() {
+        s.warn = why
+        return
+    }
+    if d.at + 1 < d.fields.len() {
+        d.at += 1
+        put_ask(mut s, .Some(move d))
+        return
+    }
+    send(mut s, if s.page == .Accounts { 0 } else { s.sel }, reply_line(d))
+    put_ask(mut s, .None)
+}
+
+priv fn submit(mut s: Island) {
+    if s.page == .Agents {
+        start_task(mut s)
+        return
+    }
+    if current_ask(s).is_some() {
+        next_field(mut s)
+        return
+    }
+    if s.page != .Agent { return }
+    let text = s.reply.value.trim()
+    let .Some(i) = agent_ix(s, s.sel) else { return }
+    if text.is_empty() || s.agents[i].slot < 0 { return }
+    let steer = s.agents[i].stage == .Working
+    s.agents[i].stage = .Working
+    s.agents[i].error = ""
+    if !steer {
+        s.agents[i].text = ""
+        s.agents[i].secs = 0
+    }
+    s.agents[i].seen = false
+    send(mut s, s.sel, prompt_line(text, steer))
+    s.reply.set("")
+}
+
 // ---------- update ----------
 
 priv fn open_now(mut s: Island, pinned: bool) {
@@ -244,6 +468,17 @@ priv fn open_now(mut s: Island, pinned: bool) {
     s.big = true
     s.pinned = pinned
     s.fx.refresh = true
+    if s.hub.models.is_empty() { s.fx.hub = true }
+    // Land on what needs the user.
+    if s.page == .Agents || s.page == .Agent {
+        for a in s.agents {
+            if a.stage == .Asking {
+                s.sel = a.id
+                s.page = .Agent
+                break
+            }
+        }
+    }
 }
 
 priv fn close_now(mut s: Island, mut cmds: ui.Cmds<Msg>) {
@@ -254,16 +489,47 @@ priv fn close_now(mut s: Island, mut cmds: ui.Cmds<Msg>) {
     cmds.after(std.time.millis(420), Msg.Shrink(s.gen))
 }
 
+/// Ids of the text fields, as `view.blood` nests them.
+priv fn field_id(name: str) -> ui.Id { ui.key("root").child("island").child("panel").child(name).child("f") }
+pub fn task_field() -> ui.Id { field_id("task") }
+pub fn reply_field() -> ui.Id { field_id("reply") }
+
+priv fn go(mut s: Island, page: Page, mut cmds: ui.Cmds<Msg>) {
+    // Leaving the page drops a sign-in that was not finished.
+    if s.page == .Accounts && page != .Accounts && !s.hub.login.is_empty() {
+        s.fx.end.push(s.hub.slot)
+        s.hub.slot = -1
+        s.hub.login = ""
+        s.hub.ask = .None
+    }
+    s.page = page
+    s.pinned = true
+    if page == .Accounts {
+        s.hub.note = ""
+        s.fx.hub = true
+    }
+    cmds.after(std.time.millis(60), Msg.FocusField)
+}
+
 pub fn update(mut s: Island, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
-        .Tick => s.fx.tick = true
+        .Tick => {
+            s.fx.tick = true
+            for a in mut s.agents { if a.stage == .Working || a.stage == .Starting { a.secs += 1 } }
+        }
         .Anim => {
             s.phase += 0.07
             if s.phase > 6283.0 { s.phase = 0.0 }
             s.fx.anim = true
         }
+        .Pipe => {}
         .Toggle => {
-            if s.open && s.pinned { close_now(mut s, mut cmds) } else { open_now(mut s, true) }
+            if s.open && s.pinned {
+                close_now(mut s, mut cmds)
+            } else {
+                open_now(mut s, true)
+                cmds.after(std.time.millis(180), Msg.FocusField)
+            }
         }
         .Hover(inside) => {
             if inside == s.hover { return }
@@ -277,6 +543,70 @@ pub fn update(mut s: Island, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .MaybeOpen(g) => { if g == s.gen && s.hover && !s.open { open_now(mut s, false) } }
         .MaybeClose(g) => { if g == s.gen && !s.hover && !s.pinned && s.open { close_now(mut s, mut cmds) } }
         .Shrink(g) => { if g == s.gen && !s.open { s.big = false } }
+        .Go(page) => go(mut s, page, mut cmds)
+        .FocusField => {
+            if s.open && s.page == .Agents { cmds.focus(task_field()) }
+            if s.open && s.page == .Agent { cmds.focus(reply_field()) }
+        }
+        .Back => {
+            match s.page {
+                .Agent | .Accounts | .Folders | .Models => go(mut s, .Agents, mut cmds)
+                _ => { if s.open { close_now(mut s, mut cmds) } }
+            }
+        }
+        .Submit => submit(mut s)
+        .EditTask(change) => {
+            s.pinned = true
+            let _ = s.task.apply_change(change)
+        }
+        .EditReply(change) => {
+            s.pinned = true
+            s.warn = ""
+            let _ = s.reply.apply_change(change)
+        }
+        .SetFolder(i) => {
+            if i < s.dirs.len() { s.dir = s.dirs[i].clone() }
+            go(mut s, .Agents, mut cmds)
+        }
+        .SetModel(i) => {
+            s.model = if i < s.hub.models.len() { s.hub.models[i].sel.clone() } else { "" }
+            go(mut s, .Agents, mut cmds)
+        }
+        .FlipAsk => s.ask_first = !s.ask_first
+        .OpenAgent(id) => {
+            s.sel = id
+            go(mut s, .Agent, mut cmds)
+        }
+        .Stop(id) => { if agent_ix(s, id).is_some() { send(mut s, id, ABORT_LINE.clone()) } }
+        .Dismiss(id) => {
+            if agent_ix(s, id) is .Some(i) {
+                if s.agents[i].slot >= 0 { s.fx.end.push(s.agents[i].slot) }
+                s.agents.retain { a => a.id != id }
+                go(mut s, .Agents, mut cmds)
+            }
+        }
+        .Pick(i) => {
+            let .Some(d) = current_ask(s) else { return }
+            pick(mut d.fields[d.at], i)
+            s.reply.set("")
+            let single = d.answer != .Form
+            put_ask(mut s, .Some(move d))
+            // Approvals and plain menus answer on the click; forms wait for "send".
+            if single { next_field(mut s) }
+        }
+        .Skip => {
+            let .Some(d) = current_ask(s) else { return }
+            send(mut s, if s.page == .Accounts { 0 } else { s.sel }, cancel_line(d.id))
+            put_ask(mut s, .None)
+        }
+        .Login(i) => {
+            if i >= s.hub.providers.len() || !s.hub.login.is_empty() { return }
+            let id = s.hub.providers[i].id.clone()
+            s.hub.note = "opening your browser"
+            send(mut s, 0, login_line(id))
+            s.hub.login = move id
+            s.fx.hub = true
+        }
         .OpenPort(p) => s.fx.open_url = "http://localhost:${p}"
         .Kill(pid) => {
             if pid == 0 { return }
@@ -287,10 +617,30 @@ pub fn update(mut s: Island, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.armed = pid
             }
         }
-        .Music(a) => {
-            s.fx.music_cmd = if a == 0 { "previous track" } else if a == 2 { "next track" } else { "playpause" }
-            if a == 1 { s.music.playing = !s.music.playing }
+        .Play(c) => {
+            s.fx.music_cmd = match c {
+                .Previous => "previous track"
+                .PlayPause => "playpause"
+                .Next => "next track"
+                .Shuffle => "set shuffling to ${!s.music.shuffle}"
+                .Repeat => "set repeating to ${!s.music.repeat}"
+            }
+            match c {
+                .PlayPause => s.music.playing = !s.music.playing
+                .Shuffle => s.music.shuffle = !s.music.shuffle
+                .Repeat => s.music.repeat = !s.music.repeat
+                _ => {}
+            }
+        }
+        .Seek(f) => {
+            s.music.pos_s = (std.f32.clamp(f, 0.0, 1.0) * s.music.dur_s.to_f32()).to_u64()
+            s.fx.music_cmd = "set player position to ${s.music.pos_s}"
+        }
+        .Volume(f) => {
+            s.music.volume = (std.f32.clamp(f, 0.0, 1.0) * 100.0 + 0.5).to_u64()
+            s.fx.music_cmd = "set sound volume to ${s.music.volume}"
         }
         .Quit => cmds.quit()
     }
+    sync(mut s)
 }

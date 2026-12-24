@@ -1,14 +1,14 @@
 /// `dev-island --docs DIR` renders the README images from a fixed demo state, through the same
-/// `draw` the app uses: `banner.png`, `island-open.png` and `island-closed.png`. Demo data
-/// keeps real pids, tracks and subscriptions out of the repository.
+/// `draw` the app uses. Demo data keeps real tasks, pids, tracks and subscriptions out of the
+/// repository.
 namespace dev_island
 
 priv const BANNER_W: f32 = 1280.0
-priv const BANNER_H: f32 = 440.0
+priv const BANNER_H: f32 = 480.0
 priv const BG_W: u64 = 320
-priv const BG_H: u64 = 110
+priv const BG_H: u64 = 120
 
-@derive(Copy, Eq) pub enum Shot { Banner, Open, Closed }
+@derive(Copy, Eq) pub enum Shot { Banner, Agents, Ask, Reply, Music, Accounts, System, Empty, Closed }
 
 pub struct DocState {
     shot: Shot = .Banner
@@ -17,26 +17,82 @@ pub struct DocState {
 }
 
 /// A plausible developer afternoon on a 14" MacBook Pro.
-pub fn demo_island(open: bool) -> Island {
+pub fn demo_island(shot: Shot) -> Island {
     let s = Island {}
     s.screen = Screen { x: 0.0, y: 0.0, w: 1512.0, h: 982.0, top: 32.0, notch_w: 185.0, mid: 756.0, known: true }
-    s.open = open
-    s.big = open
+    s.open = shot != .Closed
+    s.big = s.open
+    s.page = match shot {
+        .Ask | .Reply => .Agent
+        .Music => .Music
+        .Accounts => .Accounts
+        .System => .System
+        _ => .Agents
+    }
     s.clock = "16:42"
     s.cpu = 0.23
     s.mem_total = 17179869184
     s.mem_used = 11274289152
-    s.ticks = 3
+    s.ticks = 4
     s.phase = 2.1
     s.az = "data-platform-prod"
-    s.music = Music { ok: true, playing: true, track: "Midnight City", artist: "M83", pos_s: 141, dur_s: 243 }
+    s.dir = "/Users/you/code/shop-api"
+    s.hub.models = [Model { sel: "anthropic/claude-opus-5-6", name: "Claude Opus 5.6" }]
+    s.hub.providers = [
+        Provider { id: "anthropic", name: "Anthropic (Claude Pro/Max)", on: true },
+        Provider { id: "github-copilot", name: "GitHub Copilot", on: true },
+        Provider { id: "openai-codex", name: "ChatGPT Plus/Pro (Codex)", on: false },
+        Provider { id: "google-ai-ultra", name: "Google (AI Ultra)", on: false },
+        Provider { id: "cursor", name: "Cursor (Claude, GPT, etc.)", on: false },
+        Provider { id: "xai-oauth", name: "xAI Grok (SuperGrok)", on: false },
+    ]
+    s.music = Music { ok: true, playing: true, track: "Midnight City", artist: "M83", album: "Hurry Up, We're Dreaming", pos_s: 141, dur_s: 243, volume: 64 }
     s.ports = [
         Port { port: 3000, cmd: "node", pid: 48213, host: "*" },
         Port { port: 5432, cmd: "postgres", pid: 812, host: "127.0.0.1" },
         Port { port: 8080, cmd: "python3.12", pid: 51877, host: "127.0.0.1" },
         Port { port: 6379, cmd: "redis-server", pid: 977, host: "127.0.0.1" },
     ]
+    if shot == .Empty { return s }
+    s.agents = [
+        Agent { id: 1, slot: 0, task: "write the release notes", dir: "/Users/you/code/docs", stage: .Done, seen: true, secs: 48
+            text: "Release notes are in CHANGELOG.md under 2.4.0.\n\nI grouped the 31 merged pull requests into features, fixes and internals, and flagged one breaking change: the /v1/orders endpoint now needs a region.\n\nWant me to draft the announcement too?" },
+        Agent { id: 2, slot: 1, task: "find why checkout is slow", dir: "/Users/you/code/shop-web", stage: .Working, secs: 192, doing: "bash npm run profile -- checkout" },
+        Agent { id: 3, slot: 2, task: "migrate orders to postgres 17", dir: "/Users/you/code/shop-api", stage: .Asking, secs: 305, doing: "ask"
+            ask: .Some(choice_dialog("q", "Allow tool: bash\nCommand: pg_upgrade --check --link", ["Approve", "Approve bash for this session", "Deny"], .Value, true)) },
+    ]
+    s.sel = if shot == .Reply { 1 } else { 3 }
+    if shot == .Closed { s.agents[2].stage = .Working }
     s
+}
+
+/// Stand-in cover art: a lit sphere with craters, like the moon on blood-lang.org.
+priv fn demo_cover() -> Vec<u8> {
+    let px: Vec<u8> = []
+    let mid = ART_N.to_f32() * 0.5
+    let r = mid * 0.78
+    for y in 0..ART_N {
+        for x in 0..ART_N {
+            let dx = (x.to_f32() - mid) / r
+            let dy = (y.to_f32() - mid) / r
+            let d = dx * dx + dy * dy
+            let v: f32 = 0.0
+            if d < 1.0 {
+                v = std.f32.clamp(0.62 * std.f32.sqrt(1.0 - d) - 0.55 * dx - 0.45 * dy, 0.04, 1.0)
+                for k in 0..7u64 {
+                    let a = k.to_f32() * 2.4
+                    let ex = dx - 0.62 * std.f32.sin(a) * (0.35 + k.to_f32() * 0.1)
+                    let ey = dy - 0.62 * std.f32.cos(a) * (0.35 + k.to_f32() * 0.1)
+                    let e = std.f32.sqrt(ex * ex + ey * ey)
+                    if e < 0.13 { v = v * 0.35 } else if e < 0.17 { v = std.f32.min(v * 1.5 + 0.1, 1.0) }
+                }
+            }
+            let b = (v * 255.0).to_u8()
+            for _ in 0..3u64 { px.push(b) }
+            px.push(255u8)
+        }
+    }
+    halftone(px, ART_N)
 }
 
 /// Big, slow blobs for the banner background.
@@ -55,18 +111,24 @@ priv fn banner_blobs() -> Vec<Blob> {
 }
 
 priv fn shot_size(shot: Shot) -> (f32, f32) {
-    let demo = demo_island(true)
+    let sc = demo_island(shot).screen
     match shot {
         .Banner => (BANNER_W, BANNER_H)
-        .Open => (open_w(demo.screen), open_h(demo.screen))
-        .Closed => (closed_w(demo.screen), closed_h(demo.screen))
+        .Closed => (closed_w(sc), closed_h(sc))
+        _ => (open_w(sc), open_h(sc))
     }
 }
 
 priv fn shot_file(shot: Shot) -> str {
     match shot {
         .Banner => "banner.png"
-        .Open => "island-open.png"
+        .Agents => "island-agents.png"
+        .Ask => "island-ask.png"
+        .Reply => "island-reply.png"
+        .Music => "island-music.png"
+        .Accounts => "island-accounts.png"
+        .System => "island-system.png"
+        .Empty => "island-empty.png"
         .Closed => "island-closed.png"
     }
 }
@@ -85,15 +147,15 @@ fn docs_draw(id: Win, d: DocState, mut v: ui.View<Msg>) {
 
 priv fn banner(d: DocState, mut v: ui.View<Msg>) {
     let title = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)), font: ui.Font { size_pt: 54.0, face: ui.FACE_MONO } })
-    let tag = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xfda4afu32, 1.0)), font: ui.Font { size_pt: 17.0, face: ui.FACE_MONO } })
-    let small = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x8a8a8eu32, 1.0)), font: ui.Font { size_pt: 13.0, face: ui.FACE_MONO } })
+    let tag = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xdc1f3au32, 1.0)), font: ui.Font { size_pt: 17.0, face: ui.FACE_MONO } })
+    let small = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x7a7a7au32, 1.0)), font: ui.Font { size_pt: 13.0, face: ui.FACE_MONO } })
     v.stack("banner", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000u32, 1.0)) }) }) { mut v =>
         v.image("bg", ui.Size { w: BANNER_W, h: BANNER_H }, d.bg)
         v.row("fg", ui.Box { h: .Fill, pad: ui.Insets { left: 64.0, right: 56.0, top: 0.0, bottom: 0.0 } }) { mut v =>
             v.col("words", ui.Box { w: .Hug, h: .Fill, justify: .Center, gap: 10.0 }) { mut v =>
                 v.text("t", "dev island", title)
-                v.text("g", "a dynamic island for developers", tag)
-                v.text("s", "ports · spotify · cpu · azure  —  written in blood", small)
+                v.text("g", "your coding agents, in the notch", tag)
+                v.text("s", "start · answer · steer  —  written in blood", small)
             }
             v.space()
             // The island as it hangs from the notch, drawn by the app's own `draw`.
@@ -104,13 +166,27 @@ priv fn banner(d: DocState, mut v: ui.View<Msg>) {
     }
 }
 
-/// Renders the three images into `dir`. Returns 0 when all were written.
+priv fn after(shot: Shot) -> Option<Shot> {
+    match shot {
+        .Banner => .Some(.Agents)
+        .Agents => .Some(.Ask)
+        .Ask => .Some(.Reply)
+        .Reply => .Some(.Music)
+        .Music => .Some(.Accounts)
+        .Accounts => .Some(.System)
+        .System => .Some(.Empty)
+        .Empty => .Some(.Closed)
+        .Closed => .None
+    }
+}
+
+/// Renders the images into `dir`. Returns 0 once all are written.
 pub fn run_docs(dir: str) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
-    let d = DocState { island: demo_island(true) }
+    let d = DocState { island: demo_island(.Banner) }
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
     let bg_px: Vec<u8> = []
-    blood(mut bg_px, BG_W, BG_H, banner_blobs().view_of(), 2, 0)
+    blood(mut bg_px, BG_W, BG_H, banner_blobs().view_of(), 0, 0)
     let hero_px: Vec<u8> = []
     blood(mut hero_px, HERO_W, HERO_H, hero_blobs(d.island.phase).view_of(), 3, 0)
     let drop_px: Vec<u8> = []
@@ -124,14 +200,23 @@ pub fn run_docs(dir: str) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
             let bg = ui.ImageId.none()
             let hero = ui.ImageId.none()
             let drop = ui.ImageId.none()
+            let art = ui.ImageId.none()
+            let ink = ui.ImageId.none()
+            let hatch = ui.ImageId.none()
             let _ = r.with_window(Win.Island) { mut sh =>
                 bg = sh.upload_image(bg_px.view_of(), BG_W, BG_H)
                 hero = sh.upload_image(hero_px.view_of(), HERO_W, HERO_H)
                 drop = sh.upload_image(drop_px.view_of(), DROP_N, DROP_N)
+                art = sh.upload_image(demo_cover().view_of(), ART_N, ART_N)
+                ink = sh.upload_image(bar_ink().view_of(), BAR_W, BAR_H)
+                hatch = sh.upload_image(bar_hatch().view_of(), BAR_W, BAR_H)
             }
             d.bg = bg
             d.island.tex_hero = hero
             d.island.tex_drop = drop
+            d.island.tex_art = art
+            d.island.tex_ink = ink
+            d.island.tex_hatch = hatch
             uploaded = true
             turns = 0
         }
@@ -150,18 +235,15 @@ pub fn run_docs(dir: str) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
             continue
         }
         std.sys.Stdio.eprintln("wrote ${path}")
-        match d.shot {
-            .Banner => d.shot = .Open
-            .Open => {
-                d.shot = .Closed
-                let hero = d.island.tex_hero
-                let drop = d.island.tex_drop
-                d.island = demo_island(false)
-                d.island.tex_hero = hero
-                d.island.tex_drop = drop
-            }
-            .Closed => return 0u8
-        }
+        let .Some(shot) = after(d.shot) else { return 0u8 }
+        d.shot = shot
+        let next = demo_island(shot)
+        next.tex_hero = d.island.tex_hero
+        next.tex_drop = d.island.tex_drop
+        next.tex_art = d.island.tex_art
+        next.tex_ink = d.island.tex_ink
+        next.tex_hatch = d.island.tex_hatch
+        d.island = move next
         turns = 0
     }
     0u8

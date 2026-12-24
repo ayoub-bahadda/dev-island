@@ -1,0 +1,146 @@
+namespace dev_island
+
+priv fn line(mut a: Agent, text: str) -> str { on_line(mut a, std.bytes.of_str(text).view_of()) }
+
+priv fn new_agent() -> Agent { Agent { id: 1, slot: 0, task: "t", dir: "/tmp" } }
+
+/// An island whose only agent is open and asking what `request` asks.
+priv fn asking(request: str) -> Island {
+    let s = Island { open: true, page: .Agent, sel: 1 }
+    s.agents.push(new_agent())
+    let _ = line(mut s.agents[0], request)
+    sync(mut s)
+    s
+}
+
+priv fn press(mut s: Island, move m: Msg) {
+    let cmds = ui.Cmds<Msg>.new()
+    update(mut s, move m, mut cmds)
+}
+
+test "a run from ready to done" {
+    let a = new_agent()
+    let _ = line(mut a, "Last login: Thu Dec 24 on ttys001")
+    assert a.stage == .Starting && !a.ready && a.doing.is_empty()
+    let _ = line(mut a, r#"{"type":"agent_st"#)
+    assert a.doing.contains("unreadable")
+    let _ = line(mut a, r#"{"type":"ready","protocolVersion":1}"#)
+    let _ = line(mut a, r#"{"id":"p","type":"response","command":"prompt","success":true}"#)
+    let _ = line(mut a, r#"{"type":"agent_start"}"#)
+    assert a.ready && a.stage == .Working
+    let _ = line(mut a, r#"{"type":"tool_execution_start","toolCallId":"x","toolName":"bash","args":{"command":"make\n  test"}}"#)
+    assert a.doing == "bash make test"
+    let _ = line(mut a, r#"{"type":"message_update","assistantMessageEvent":{"type":"text_start","contentIndex":0,"block":{"type":"text","text":""}},"message":{"role":"assistant"}}"#)
+    let _ = line(mut a, r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"all "}}"#)
+    let _ = line(mut a, r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"done"}}"#)
+    let _ = line(mut a, r#"{"type":"prompt_result","id":"p","agentInvoked":true,"status":"completed","sessionSettled":true}"#)
+    assert a.stage == .Done && a.text == "all done" && !a.seen
+}
+
+test "errors and a dead process are told apart" {
+    let a = new_agent()
+    let _ = line(mut a, r#"{"type":"prompt_result","id":"p","agentInvoked":true,"status":"error","error":{"message":"overloaded","retryable":true}}"#)
+    assert a.stage == .Failed && a.error == "overloaded"
+    let b = new_agent()
+    on_exit(mut b)
+    assert b.stage == .Failed && b.error.contains("did not start") && b.slot == -1
+    let d = new_agent()
+    d.stage = .Done
+    on_exit(mut d)
+    assert d.stage == .Done
+}
+
+test "an approval is answered by one click, with the option's exact text" {
+    let s = asking(r#"{"type":"extension_ui_request","id":"u1","method":"select","title":"Allow tool: bash\nCommand: ls","options":["Approve","Approve bash for this session","Deny"],"approval":true}"#)
+    assert s.agents[0].stage == .Asking
+    press(mut s, Msg.Pick(2))
+    assert s.fx.send.len() == 1 && s.fx.send[0].agent == 1
+    assert s.fx.send[0].line == "{\"type\":\"extension_ui_response\",\"id\":\"u1\",\"value\":\"Deny\"}\n"
+    assert s.agents[0].ask.is_none() && s.agents[0].stage == .Working
+}
+
+test "confirm, and a dialog omp takes back" {
+    let s = asking(r#"{"type":"extension_ui_request","id":"u2","method":"confirm","title":"Sure?","message":"Really?"}"#)
+    press(mut s, Msg.Pick(1))
+    assert s.fx.send[0].line.contains("\"confirmed\":false")
+    let t = asking(r#"{"type":"extension_ui_request","id":"u3","method":"confirm","title":"Sure?"}"#)
+    let _ = line(mut t.agents[0], r#"{"type":"extension_ui_request","id":"u4","method":"cancel","targetId":"other"}"#)
+    assert t.agents[0].stage == .Asking
+    let _ = line(mut t.agents[0], r#"{"type":"extension_ui_request","id":"u4","method":"cancel","targetId":"u3"}"#)
+    assert t.agents[0].stage == .Working && t.agents[0].ask.is_none()
+}
+
+test "a form: radios, checkboxes, text, select, number and the free answer" {
+    let html = "<form><p>Pick a setup &amp; go</p><fieldset><legend>Store</legend><label><input type=\"radio\" name=\"store\" value=\"sqlite\" checked> SQLite: one file</label><label><input type='radio' name='store' value='redis'> Redis</label></fieldset><p>Extras</p><label><input type=\"checkbox\" name=\"x\" value=\"auth\"> Auth</label><label><input type=\"checkbox\" name=\"x\" value=\"logs\" checked> Logs</label><label>Days <input type=\"number\" name=\"days\" value=\"30\" required></label><label>Size <select name=\"size\"><option value=\"s\">Small</option><option value=\"l\" selected>Large</option></select></label><textarea name=\"notes\" placeholder=\"a > b\">hi</textarea></form>"
+    let .Some(d) = parse_form("f", html) else { return assert false }
+    assert d.fields.len() == 5 && d.intro.starts_with("Pick a setup & go")
+    assert d.fields[0].question == "Store" && d.fields[0].choices[0].label == "SQLite: one file" && d.fields[0].choices[0].on
+    assert d.fields[1].kind == .Many && d.fields[1].question == "Extras" && d.fields[1].choices[1].on
+    assert d.fields[2].question == "Days" && d.fields[2].number && d.fields[2].required
+    assert d.fields[3].kind == .One && d.fields[3].question == "Size" && d.fields[3].choices[1].label == "Large"
+    assert d.fields[4].text == "hi"
+    assert reply_line(d) == "{\"type\":\"extension_ui_response\",\"id\":\"f\",\"data\":{\"store\":\"sqlite\",\"x\":[\"logs\"],\"days\":30,\"size\":\"l\",\"notes\":\"hi\"}}\n"
+    d.fields[0].text = "Duck\"DB"
+    assert reply_line(d).contains("\"store\":\"Duck\\\"DB\"")
+}
+
+test "a form walks field by field and holds back a missing answer" {
+    let s = asking(r#"{"type":"extension_ui_request","id":"f1","method":"form","html":"<form><fieldset><legend>Colour?</legend><label><input type=\"radio\" name=\"c\" value=\"red\" required> Red</label><label><input type=\"radio\" name=\"c\" value=\"blue\"> Blue</label></fieldset><label>Days <input type=\"number\" name=\"n\"></label></form>"}"#)
+    press(mut s, Msg.Submit)
+    assert s.fx.send.is_empty() && s.warn == "needs an answer"
+    press(mut s, Msg.Pick(1))
+    assert s.fx.send.is_empty()
+    press(mut s, Msg.Submit)
+    s.reply.set("soon")
+    press(mut s, Msg.Submit)
+    assert s.fx.send.is_empty() && s.warn == "needs a number"
+    s.reply.set("3")
+    press(mut s, Msg.Submit)
+    assert s.fx.send.len() == 1 && s.fx.send[0].line.contains("\"data\":{\"c\":\"blue\",\"n\":3}")
+}
+
+test "a form the island can't show is declined instead of blocking the agent" {
+    let a = new_agent()
+    let back = line(mut a, r#"{"type":"extension_ui_request","id":"f9","method":"form","html":"<form><booldeck><card name=\"a\"><p>x</p></card></booldeck></form>"}"#)
+    assert back == cancel_line("f9") && a.ask.is_none()
+}
+
+test "start, steer, follow up, dismiss" {
+    let s = Island { open: true, dir: "/tmp" }
+    press(mut s, Msg.Submit)
+    assert s.agents.is_empty()
+    s.task.set("fix \"it\"")
+    press(mut s, Msg.Submit)
+    assert s.agents.len() == 1 && s.fx.start.len() == 1 && s.task.value.is_empty()
+    assert s.fx.send[0].line == FILTER_LINE && s.fx.send[1].line.contains("fix \\\"it\\\"")
+    s.fx.send.clear()
+    s.agents[0].slot = 0
+    s.agents[0].stage = .Working
+    press(mut s, Msg.OpenAgent(1))
+    s.reply.set("also tests")
+    press(mut s, Msg.Submit)
+    assert s.fx.send[0].line.contains("\"streamingBehavior\":\"steer\"")
+    s.agents[0].stage = .Done
+    s.reply.set("and docs")
+    press(mut s, Msg.Submit)
+    assert !s.fx.send[1].line.contains("streamingBehavior") && s.agents[0].stage == .Working
+    press(mut s, Msg.Dismiss(1))
+    assert s.agents.is_empty() && s.fx.end.len() == 1 && s.page == .Agents
+}
+
+test "sign-in: only subscriptions, connected first; the state is read back after a login" {
+    let h = Hub { slot: 0, login: "cursor" }
+    let feed = std.bytes.of_str(r#"{"type":"response","command":"get_login_providers","success":true,"data":{"providers":[{"id":"openrouter","name":"OpenRouter","authenticated":true},{"id":"cursor","name":"Cursor","authenticated":false},{"id":"anthropic","name":"Anthropic","authenticated":false},{"id":"kiro","name":"Kiro","authenticated":true}]}}"#)
+    let _ = on_hub_line(mut h, feed.view_of())
+    assert h.providers.len() == 3 && h.providers[0].id == "kiro" && h.providers[1].id == "anthropic"
+    let url = std.bytes.of_str(r#"{"type":"extension_ui_request","id":"1","method":"open_url","url":"https://long","launchUrl":"http://localhost:1/x"}"#)
+    let _ = on_hub_line(mut h, url.view_of())
+    assert h.url == "http://localhost:1/x"
+    let done = std.bytes.of_str(r#"{"type":"response","command":"login","success":true}"#)
+    assert on_hub_line(mut h, done.view_of()) == HUB_LINES && h.login.is_empty()
+}
+
+test "the model name can't escape the shell command" {
+    assert omp_command("a'; rm -rf ~", true, true).ends_with("--model 'a'\\''; rm -rf ~'")
+    assert omp_command("", false, false).ends_with("--approval-mode yolo --no-session")
+}

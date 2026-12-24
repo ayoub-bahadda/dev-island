@@ -7,6 +7,46 @@ pub extern service IslandSys {
     fn mem(mut out: [u64]) -> i32 = "island_mem"
     fn place(x: f64, y: f64, w: f64, h: f64) -> i32 = "island_place"
     fn main_screen(mut out: [f64]) -> i32 = "island_main_screen"
+    fn focus(mode: i32) -> i32 = "island_focus"
+    fn image(path: [u8], mut out: [u8], side: i32) -> i32 = "island_image"
+    fn agent_open(cmd: [u8], cwd: [u8]) -> i32 = "island_agent_open"
+    fn agent_fd(slot: i32) -> i32 = "island_agent_fd"
+    fn agent_next(slot: i32) -> i32 = "island_agent_next"
+    fn agent_take(slot: i32, mut out: [u8]) -> i32 = "island_agent_take"
+    fn agent_send(slot: i32, line: [u8]) -> i32 = "island_agent_send"
+    fn agent_close(slot: i32) = "island_agent_close"
+}
+
+/// Starts `cmd` in `dir`; its slot, or -1.
+pub fn agent_open(cmd: str, dir: str) -> i32 needs { IslandSys } {
+    IslandSys.agent_open(std.bytes.of_str(cmd).view_of(), std.bytes.of_str(dir).view_of())
+}
+
+/// Sends `line` (newline included). False once the process is gone.
+pub fn agent_send(slot: i32, line: str) -> bool needs { IslandSys } {
+    IslandSys.agent_send(slot, std.bytes.of_str(line).view_of()) == 1
+}
+
+pub enum Read { Line(Vec<u8>), Wait, Closed }
+
+/// The next whole line from the process, without waiting for one.
+pub fn agent_read(slot: i32) -> Read needs { IslandSys } {
+    let n = IslandSys.agent_next(slot)
+    if n == 0 { return .Wait }
+    if n < 0 { return .Closed }
+    let px: Vec<u8> = Vec.with_capacity<u8>(n.to_u64())
+    for _ in 0..n.to_u64() { px.push(0u8) }
+    if IslandSys.agent_take(slot, mut px.items.slice_mut(0, n.to_u64())) != n { return .Closed }
+    .Line(move px)
+}
+
+/// The image file at `path` as `side` x `side` RGBA texels.
+pub fn image(path: str, side: u64) -> Option<Vec<u8>> needs { IslandSys } {
+    let n = side * side * 4
+    let px: Vec<u8> = Vec.with_capacity<u8>(n)
+    for _ in 0..n { px.push(0u8) }
+    if IslandSys.image(std.bytes.of_str(path).view_of(), mut px.items.slice_mut(0, n), side.to_i32()) != 1 { return .None }
+    .Some(move px)
 }
 
 priv fn read_u64s(mem: bool, cap: u64) -> Vec<u64> needs { IslandSys } {
@@ -93,7 +133,10 @@ pub fn read_result(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } {
 pub const PORTS_SCRIPT: str = "lsof -nP -iTCP -sTCP:LISTEN -Fpcn"
 
 /// Asks Spotify for its state without launching it.
-pub const MUSIC_SCRIPT: str = "osascript -e 'if application \"Spotify\" is running then tell application \"Spotify\" to return (player state as string) & \"|\" & name of current track & \"|\" & artist of current track & \"|\" & (player position as string) & \"|\" & (duration of current track as string)'"
+pub const MUSIC_SCRIPT: str = r#"osascript -e 'set s to ASCII character 31' -e 'if application "Spotify" is running then tell application "Spotify" to return (player state as string) & s & (name of current track) & s & (artist of current track) & s & (album of current track) & s & (player position as string) & s & (duration of current track as string) & s & (artwork url of current track) & s & (sound volume as string) & s & (shuffling as string) & s & (repeating as string)'"#
+
+/// Folders of recent omp sessions, newest first, then the ones in ~/Projects.
+pub const DIRS_SCRIPT: str = r#"ls -t "$HOME"/.omp/agent/sessions/*/*.jsonl 2>/dev/null | head -80 | while IFS= read -r f; do head -3 "$f" | grep -o '"cwd":"[^"]*"' | head -1 | cut -d'"' -f4; done; ls -td "$HOME"/Projects/*/ 2>/dev/null; echo "$HOME""#
 
 pub fn music_command(cmd: str) -> str {
     "osascript -e 'if application \"Spotify\" is running then tell application \"Spotify\" to ${cmd}'"
