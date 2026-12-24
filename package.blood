@@ -1,18 +1,18 @@
 Package {
     name: "dev_island"
-    version: "0.3.0"
+    version: "0.4.0"
     entry: "dev_island.main"
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
     ]
-    // Mach counters, panel placement and focus, and the pipes agents talk over.
+    // Mach counters, panel placement and focus, agent pipes, and speech.
     ffi: .Some { value: Ffi {
         symbols: ["island_*"]
         macos: Link {
-            c_sources: ["native/island_mac.c", "native/place_mac.m", "native/agent_mac.c"]
+            c_sources: ["native/island_mac.c", "native/place_mac.m", "native/agent_mac.c", "native/voice_mac.m"]
             c_flags: ["-O2", "-fobjc-arc"]
-            frameworks: ["AppKit"]
+            frameworks: ["AppKit", "AVFoundation", "Speech"]
         }
     } }
     src: "src"

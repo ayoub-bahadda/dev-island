@@ -41,15 +41,23 @@
 <td><img src="docs/island-accounts.png" alt="Subscriptions, connected and not"></td>
 </tr>
 <tr>
-<td valign="top"><b>Steering.</b> Read the reply, follow up, redirect it mid-run, or stop it.</td>
+<td valign="top"><b>Steering.</b> Read the reply as proper markdown, follow up, redirect it mid-run, or stop it. A small choir sings <i>blood</i> when an agent is done.</td>
 <td valign="top"><b>Accounts.</b> Sign in to Claude, ChatGPT, Copilot, Gemini, Cursor and others in your browser. No API keys.</td>
+</tr>
+<tr>
+<td><img src="docs/island-voice.png" alt="Dictating a task, with a live waveform"></td>
+<td><img src="docs/island-empty.png" alt="The empty page over 3D blood"></td>
+</tr>
+<tr>
+<td valign="top"><b>Voice.</b> Press the microphone or <kbd>⌥</kbd> <kbd>⇧</kbd> <kbd>Space</kbd> and say it. Pause to check the text, or press again to start the agent.</td>
+<td valign="top"><b>3D blood.</b> Ray-marched metaballs behind everything. They lean toward the pointer and churn faster while agents work.</td>
 </tr>
 <tr>
 <td><img src="docs/island-music.png" alt="Spotify with halftone cover art"></td>
 <td><img src="docs/island-system.png" alt="CPU, memory and open ports"></td>
 </tr>
 <tr>
-<td valign="top"><b>Spotify.</b> Covers printed in three inks. Click the bars to seek and set the volume; shuffle, repeat, skip.</td>
+<td valign="top"><b>Spotify.</b> Covers printed in three inks. Drag the bars to seek and set the volume; shuffle, repeat, skip.</td>
 <td valign="top"><b>System.</b> CPU, memory, the active Azure subscription, and every open port: click to open it, stop its process in two clicks.</td>
 </tr>
 </table>
@@ -89,8 +97,11 @@ To have it start with your Mac, add it under **System Settings → General → L
 
 | | |
 |---|---|
-| **Peek** | hover the island |
-| **Open / close** | click the strip, or <kbd>⌥</kbd> <kbd>Space</kbd> from anywhere |
+| **Open** | hover the island; it closes when the pointer leaves |
+| **Open / close by keyboard** | <kbd>⌥</kbd> <kbd>Space</kbd> from anywhere |
+| **Dictate a task** | <kbd>⌥</kbd> <kbd>⇧</kbd> <kbd>Space</kbd> or the microphone. Again to send, **edit** to stop, <kbd>Esc</kbd> to discard |
+| **Change the spoken language** | click the two letters beside the microphone |
+| **Sounds on / off** | bottom left of SYSTEM |
 | **Start an agent** | type a task, <kbd>Enter</kbd> |
 | **Go back / close** | <kbd>Esc</kbd> |
 | **Steer or follow up** | open the agent, type, <kbd>Enter</kbd> |
@@ -101,7 +112,11 @@ To have it start with your Mac, add it under **System Settings → General → L
 With **ask first**, agents read and edit files on their own and ask before running commands. With
 **run freely** they ask for nothing, so use it on work you can throw away.
 
-macOS asks once before Dev Island may control Spotify, and again the first time an agent works in
+**Voice privacy.** Speech is transcribed on your Mac when macOS has the language's dictation model.
+When it doesn't, Apple's servers transcribe it and the island says so while you speak. The
+microphone is on only while the waveform shows.
+
+macOS asks before Dev Island may use the microphone and speech recognition, before it may control Spotify, and again the first time an agent works in
 a protected folder such as Desktop or Documents.
 
 ## How it works
@@ -123,6 +138,9 @@ flowchart LR
   read. `lsof`, AppleScript and downloads run in the background.
 - **Forms, natively.** omp's `ask` questions are HTML forms. `forms.blood` parses them into
   fields the island shows one at a time. One it can't show is declined, never left hanging.
+- **Made in Blood.** The 3D scene, the markdown layout and the sounds are computed in Blood, with no
+  assets. Only what macOS alone can do is native: windows, the microphone, speech recognition and
+  child processes.
 - **Notch-exact.** The panel is centred on the camera housing, which isn't always centred on the
   screen. Without a notch, it centres on the menu bar.
 
@@ -144,11 +162,14 @@ dev-island/
 │   ├── agents.blood       the omp protocol: lines in, lines out (pure)
 │   ├── forms.blood        questions, HTML form parsing, answers (pure)
 │   ├── view.blood         everything that is drawn
-│   ├── texture.blood      metaballs, halftone covers, stippled bars
+│   ├── markdown.blood     replies laid out as wrapped, inked lines (pure)
+│   ├── scene.blood        the ray-marched 3D blood
+│   ├── sound.blood        the synthesised sounds
+│   ├── texture.blood      dither, halftone covers, stippled bars
 │   ├── sys.blood          native calls and background probes
 │   ├── main.blood         run loop and effects
 │   └── docs.blood         renders the README images from demo data
-├── native/                agent pipes · Mach counters · panel placement and focus
+├── native/                agent pipes · speech · Mach counters · panel placement and focus
 ├── packaging/Info.plist   app bundle metadata
 └── docs/                  images used here
 ```

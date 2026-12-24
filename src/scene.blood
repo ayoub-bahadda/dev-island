@@ -1,0 +1,142 @@
+/// The 3D blood behind the panel: spheres melting into each other as one signed-distance surface,
+/// ray marched on the CPU, lit like wet lacquer and printed with ordered
+/// dither. It leans toward the pointer and churns faster while agents work.
+namespace dev_island
+
+pub const SCENE_W: u64 = 280
+pub const SCENE_H: u64 = 194
+/// Points per texel.
+pub const GRAIN: f32 = 1.5
+
+priv const DROPS: u64 = 6
+
+@derive(Copy) pub struct V3 { x: f32, y: f32, z: f32 }
+
+priv fn dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+priv fn unit(a: V3) -> V3 {
+    let n = 1.0 / std.f32.sqrt(std.f32.max(dot(a, a), 0.000001))
+    V3 { x: a.x * n, y: a.y * n, z: a.z * n }
+}
+
+/// Centre and radius, in texels.
+@derive(Copy) priv struct Drop { x: f32, y: f32, z: f32, r: f32 }
+
+/// How far apart surfaces start to melt together.
+priv const MELT: f32 = 36.0
+
+/// Distance to the surface: a smooth union of the drops.
+priv fn dist(ds: [Drop], x: f32, y: f32, z: f32) -> f32 {
+    let d: f32 = 1000.0
+    for s in ds {
+        let dx = x - s.x
+        let dy = y - s.y
+        let dz = z - s.z
+        let e = std.f32.sqrt(dx * dx + dy * dy + dz * dz) - s.r
+        let h = std.f32.max(MELT - std.f32.abs(d - e), 0.0) / MELT
+        d = std.f32.min(d, e) - h * h * MELT * 0.25
+    }
+    d
+}
+
+/// The drops at `t`, orbiting in depth around a centre that leans toward the pointer
+/// (`px`, `py` in -1..=1). `tall` is the visible height in texels.
+priv fn drops(t: f32, px: f32, py: f32, tall: f32) -> Vec<Drop> {
+    let cx = SCENE_W.to_f32() * 0.62 + px * 24.0
+    let cy = tall * 0.52 + py * 12.0
+    let spread = std.f32.min(tall * 0.27, 48.0)
+    let out: Vec<Drop> = []
+    out.push(Drop { x: cx, y: cy, z: 0.0, r: spread * 0.60 + 2.0 * std.f32.sin(t * 1.7) })
+    for i in 1..DROPS {
+        let k = i.to_f32()
+        let a = t * (0.42 + 0.11 * k) + k * 2.3
+        let z = std.f32.cos(a)
+        out.push(Drop {
+            x: cx + std.f32.sin(a) * spread * (0.80 + 0.27 * k)
+            y: cy + std.f32.sin(t * (0.5 + 0.09 * k) + k * 1.7) * spread * 0.72
+            z: z * spread * 1.1
+            // Nearer drops are larger: the perspective an orthographic ray leaves out.
+            r: spread * (0.52 - 0.062 * k) * (1.0 + 0.22 * z)
+        })
+    }
+    out
+}
+
+priv const LIGHT: V3 = V3 { x: -0.46, y: -0.62, z: 0.63 }
+
+/// Writes `SCENE_W` x `SCENE_H` RGBA texels into `px` (cleared first).
+pub fn render_scene(mut px: Vec<u8>, t: f32, lean_x: f32, lean_y: f32, tall: f32) {
+    px.clear()
+    let owned = drops(t, lean_x, lean_y, tall)
+    let ds = owned.view_of()
+    let rows = std.num.min<u64>(tall.to_u64() + 1, SCENE_H)
+    for y in 0..SCENE_H {
+        let fy = y.to_f32()
+        for x in 0..SCENE_W {
+            if y >= rows {
+                texel(mut px, 0x000000u32)
+                continue
+            }
+            let fx = x.to_f32()
+            let th = BAYER[(y % 4) * 4 + x % 4]
+            // Rays run straight into the screen, so a disc test rules most of them out.
+            let near = for s in ds {
+                let dx = fx - s.x
+                let dy = fy - s.y
+                let reach = s.r + MELT * 0.5
+                if dx * dx + dy * dy < reach * reach { break true }
+            } else { false }
+            let hit = false
+            let z: f32 = 92.0
+            if near {
+                for _ in 0..28u64 {
+                    let d = dist(ds, fx, fy, z)
+                    if d < 0.35 {
+                        hit = true
+                        break
+                    }
+                    z -= d
+                    if z < -92.0 { break }
+                }
+            }
+            if !hit {
+                // Stars slide against the lean, so they sit behind the blood.
+                let sx = (fx - lean_x * 7.0 + 400.0).to_u64()
+                let sy = (fy - lean_y * 4.0 + 400.0).to_u64()
+                let star = hash(sx, sy) < 1 && hash(sy, sx) < 110
+                let v: f32 = if star { 60.0 + (hash(sy, sx) % 110).to_f32() } else { 0.0 }
+                shade_out(mut px, v, v, v, th)
+                continue
+            }
+            let e: f32 = 1.0
+            let n = unit(V3 {
+                x: dist(ds, fx + e, fy, z) - dist(ds, fx - e, fy, z)
+                y: dist(ds, fx, fy + e, z) - dist(ds, fx, fy - e, z)
+                z: dist(ds, fx, fy, z + e) - dist(ds, fx, fy, z - e)
+            })
+            let lit = dot(n, LIGHT)
+            let diffuse = 0.5 + 0.5 * lit
+            // The view ray is (0, 0, -1): its mirror direction off the surface.
+            let m = V3 { x: 2.0 * n.z * n.x, y: 2.0 * n.z * n.y, z: 2.0 * n.z * n.z - 1.0 }
+            let gloss = std.f32.max(dot(m, LIGHT), 0.0)
+            let spark = std.f32.clamp((gloss - 0.90) * 16.0, 0.0, 1.0)
+            // A long softbox from below right, the second highlight wet things have.
+            let strip = std.f32.clamp(1.0 - std.f32.abs(m.y - 0.55) * 5.0, 0.0, 1.0) * std.f32.clamp(m.x * 1.6 + 0.2, 0.0, 1.0)
+            let edge = 1.0 - std.f32.clamp(n.z, 0.0, 1.0)
+            let rim = edge * edge * edge
+            let deep = std.f32.clamp((z + 60.0) / 115.0, 0.25, 1.0)
+            let body = (0.10 + 0.90 * diffuse * diffuse) * deep
+            shade_out(mut px,
+                205.0 * body + 150.0 * spark + 95.0 * strip + 85.0 * rim * diffuse,
+                20.0 * body + 190.0 * spark + 22.0 * strip + 8.0 * rim,
+                38.0 * body + 185.0 * spark + 32.0 * strip + 18.0 * rim, th)
+        }
+    }
+}
+
+priv fn shade_out(mut px: Vec<u8>, r: f32, g: f32, b: f32, th: u8) {
+    px.push(dither(r, th))
+    px.push(dither(g, th))
+    px.push(dither(b, th))
+    px.push(255u8)
+}

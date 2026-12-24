@@ -12,6 +12,8 @@
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSAppleEventsUsageDescription</key><string>Dev Island shows what Spotify is playing and lets you skip tracks.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Dev Island shows what Spotify is playing and lets you control it.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Dev Island listens only while you dictate a prompt.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Dev Island turns what you dictate into a prompt for an agent.</string>
 </dict>
 </plist>

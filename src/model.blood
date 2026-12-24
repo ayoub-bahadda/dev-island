@@ -4,9 +4,9 @@ namespace dev_island
 
 /// Width of each ear beside the notch when closed.
 pub const EAR: f32 = 78.0
-pub const OPEN_W: f32 = 460.0
-/// Height of the open panel below the menu-bar strip.
-pub const PANEL_H: f32 = 316.0
+pub const OPEN_W: f32 = 420.0
+/// Tallest the panel gets below the menu-bar strip; `panel_h` is what each page needs.
+pub const PANEL_H: f32 = 290.0
 /// Agents kept at once; each is its own omp process.
 pub const MAX_AGENTS: u64 = 12
 
@@ -54,13 +54,43 @@ pub const MAX_AGENTS: u64 = 12
     repeat: bool = false
 }
 
+/// A point on the panel, -1..=1 each way.
+@derive(Copy, Eq) pub struct Aim { x: f32 = 0.0, y: f32 = 0.0 }
+
+/// The two bars that can be dragged.
+@derive(Copy, Eq) pub enum Slider { Seek, Volume }
+
+/// Dictation, as `native/voice_mac.m` reports it.
+@derive(Copy, Eq) pub enum Hearing { Off, Asking, Listening, Finishing, Ready, Failed }
+
+pub struct Voice {
+    stage: Hearing = .Off
+    text: str = ""
+    /// Recent loudness, newest last, 0..=1.
+    levels: Vec<f32> = []
+    /// Start the agent with what was said instead of leaving it in the field.
+    send: bool = false
+    /// When `text` last changed.
+    changed_ns: u64 = 0
+    langs: Vec<str> = []
+    lang: u64 = 0
+    /// The chosen language is transcribed on this Mac.
+    local: bool = true
+    error: str = ""
+}
+
 @derive(Copy, Eq) pub enum Control { Previous, PlayPause, Next, Shuffle, Repeat }
 
 pub enum Msg {
     Tick
     Anim
+    /// ⌥Space: open and wait for the keyboard, or close.
     Toggle
+    /// A click on the strip.
+    Open
     Hover(bool)
+    /// The pointer over the panel, in points from its top left.
+    Pointer(f32, f32)
     MaybeOpen(u64)
     MaybeClose(u64)
     Shrink(u64)
@@ -91,9 +121,18 @@ pub enum Msg {
     /// First press arms, second press on the same pid kills it.
     Kill(u64)
     Play(Control)
-    /// Fraction of the track.
-    Seek(f32)
-    Volume(f32)
+    /// A bar pressed or dragged to this fraction, then let go.
+    Drag(Slider, f32)
+    Drop
+    /// Starts dictating; again, or ⌥⇧Space, sends what was said.
+    Speak
+    /// Stops dictating and leaves the words in the field.
+    Hush
+    /// Throws the recording away.
+    Unsay
+    Language
+    OpenUrl(str)
+    Mute
     Quit
 }
 
@@ -108,6 +147,10 @@ pub struct Fx {
     kill_pid: u64 = 0
     /// AppleScript Spotify command to send (`""` none).
     music_cmd: str = ""
+    voice_start: bool = false
+    voice_finish: bool = false
+    voice_reset: bool = false
+    cue: Option<Cue> = .None
     refresh: bool = false
     /// Agents to start.
     start: Vec<u64> = []
@@ -121,8 +164,8 @@ pub struct Fx {
 pub struct Island {
     screen: Screen = Screen {}
     open: bool = false
-    /// Opened by click or hotkey, or typed into: stays open when the pointer leaves.
-    pinned: bool = false
+    /// Opened from the keyboard: stays until the pointer has come and gone, or Escape.
+    held: bool = false
     hover: bool = false
     /// The window is at the open size. It grows at once on open and shrinks after the close
     /// animation, so the shape has room to spring.
@@ -153,6 +196,14 @@ pub struct Island {
     ticks: u64 = 0
     clock: str = "--:--"
     phase: f32 = 0.0
+    /// Time in the 3D scene, which runs faster while agents work.
+    flow: f32 = 0.0
+    /// The pointer over the panel (-1..=1 each way), and the scene easing after it.
+    aim: Aim = Aim {}
+    lean: Aim = Aim {}
+    voice: Voice = Voice {}
+    typed_ns: u64 = 0
+    muted: bool = false
 
     cpu: f32 = 0.0
     prev_cpu: Vec<u64> = []
@@ -163,9 +214,15 @@ pub struct Island {
     /// Pid waiting for a second press to be killed (0 none).
     armed: u64 = 0
     music: Music = Music {}
+    /// Bar being dragged.
+    grab: Option<Slider> = .None
+    /// Volume last sent to Spotify during a drag.
+    volume_sent: u64 = 0
+    /// Until this tick, Spotify's reports may predate the user's last change.
+    music_hold: u64 = 0
     az: str = ""
 
-    tex_hero: ui.ImageId = ui.ImageId.none()
+    tex_scene: ui.ImageId = ui.ImageId.none()
     tex_drop: ui.ImageId = ui.ImageId.none()
     tex_art: ui.ImageId = ui.ImageId.none()
     tex_ink: ui.ImageId = ui.ImageId.none()
@@ -189,7 +246,19 @@ pub fn closed_h(sc: Screen) -> f32 { std.f32.max(sc.top, 26.0) }
 
 pub fn open_w(sc: Screen) -> f32 { std.f32.max(closed_w(sc), OPEN_W) }
 
+/// The window's height while open: room for the tallest page.
 pub fn open_h(sc: Screen) -> f32 { closed_h(sc) + PANEL_H }
+
+/// Height the current page needs below the strip.
+pub fn panel_h(s: Island) -> f32 {
+    let foot: f32 = if s.music.ok { 32.0 } else { 0.0 }
+    match s.page {
+        .Agents => 128.0 + foot + 42.0 * std.num.min<u64>(s.agents.len(), 3).to_f32()
+        .Music => if s.music.ok { 230.0 } else { 90.0 }
+        .System => 236.0
+        _ => PANEL_H
+    }
+}
 
 /// Bottom-left origin that hangs a `w` x `h` window from the top of the screen, centred on the
 /// notch, kept on screen.
@@ -302,6 +371,15 @@ pub fn parse_music(text: str) -> Music {
         shuffle: parts[8] == "true"
         repeat: parts[9] == "true"
     }
+}
+
+/// Takes Spotify's report, unless it was made before the user's last change.
+pub fn merge_music(mut s: Island, move m: Music) {
+    if s.grab.is_some() || (s.ticks < s.music_hold && m.track == s.music.track) { return }
+    // Spotify stores 30% as 29: don't let the bar twitch after a drag.
+    let near = m.volume + 1 >= s.music.volume && m.volume <= s.music.volume + 1
+    if near && m.ok && s.music.ok { m.volume = s.music.volume }
+    s.music = move m
 }
 
 /// Folders worked in, one per line, newest first: each once.
@@ -460,13 +538,62 @@ priv fn submit(mut s: Island) {
     s.reply.set("")
 }
 
+// ---------- voice ----------
+
+pub fn speaking(s: Island) -> bool { s.voice.stage == .Asking || s.voice.stage == .Listening || s.voice.stage == .Finishing }
+
+pub fn language(s: Island) -> str { if s.voice.lang < s.voice.langs.len() { s.voice.langs[s.voice.lang].clone() } else { "en-US" } }
+
+/// A pause this long ends the recording.
+priv const PAUSE_NS: u64 = 2000000000
+
+/// Applies what the microphone reports: its stage, the words so far (or the error) and loudness.
+pub fn hear(mut s: Island, stage: Hearing, text: str, level: f32) {
+    if s.voice.stage == .Off { return }
+    if s.voice.text != text {
+        s.voice.text = text.clone()
+        s.voice.changed_ns = s.now_ns
+    }
+    s.voice.stage = stage
+    match stage {
+        .Listening => {
+            s.voice.levels.push(std.f32.clamp(std.f32.sqrt(level) * 2.2, 0.0, 1.0))
+            if s.voice.levels.len() > 48 { s.voice.levels = s.voice.levels.slice(1, s.voice.levels.len()) }
+            if !text.is_empty() && s.now_ns.saturating_sub(s.voice.changed_ns) > PAUSE_NS { s.fx.voice_finish = true }
+        }
+        .Ready => {
+            s.voice.stage = .Off
+            s.fx.voice_reset = true
+            let said = text.trim()
+            let reply = s.page == .Agent
+            let had = if reply { s.reply.value.trim() } else { s.task.value.trim() }
+            let all = if had.is_empty() { said } else if said.is_empty() { had } else { "$had $said" }
+            if reply { s.reply.set(all) } else { s.task.set(all) }
+            s.typed_ns = s.now_ns
+            if s.voice.send && !said.is_empty() { submit(mut s) }
+        }
+        .Failed => {
+            s.voice.stage = .Off
+            s.voice.error = text.clone()
+            s.fx.voice_reset = true
+        }
+        _ => {}
+    }
+}
+
 // ---------- update ----------
 
-priv fn open_now(mut s: Island, pinned: bool) {
+priv fn send_volume(mut s: Island) {
+    s.volume_sent = s.music.volume
+    s.music_hold = s.ticks + 3
+    s.fx.music_cmd = "set sound volume to ${s.music.volume}"
+}
+
+priv fn open_now(mut s: Island, held: bool) {
     s.gen += 1
     s.open = true
     s.big = true
-    s.pinned = pinned
+    s.held = held
     s.fx.refresh = true
     if s.hub.models.is_empty() { s.fx.hub = true }
     // Land on what needs the user.
@@ -484,13 +611,14 @@ priv fn open_now(mut s: Island, pinned: bool) {
 priv fn close_now(mut s: Island, mut cmds: ui.Cmds<Msg>) {
     s.gen += 1
     s.open = false
-    s.pinned = false
+    s.held = false
+    s.grab = .None
     s.armed = 0
     cmds.after(std.time.millis(420), Msg.Shrink(s.gen))
 }
 
 /// Ids of the text fields, as `view.blood` nests them.
-priv fn field_id(name: str) -> ui.Id { ui.key("root").child("island").child("panel").child(name).child("f") }
+priv fn field_id(name: str) -> ui.Id { ui.key("root").child("island").child("body").child("panel").child(name).child("f") }
 pub fn task_field() -> ui.Id { field_id("task") }
 pub fn reply_field() -> ui.Id { field_id("reply") }
 
@@ -503,7 +631,6 @@ priv fn go(mut s: Island, page: Page, mut cmds: ui.Cmds<Msg>) {
         s.hub.ask = .None
     }
     s.page = page
-    s.pinned = true
     if page == .Accounts {
         s.hub.note = ""
         s.fx.hub = true
@@ -518,30 +645,52 @@ pub fn update(mut s: Island, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             for a in mut s.agents { if a.stage == .Working || a.stage == .Starting { a.secs += 1 } }
         }
         .Anim => {
-            s.phase += 0.07
+            s.phase += 0.05
             if s.phase > 6283.0 { s.phase = 0.0 }
+            s.flow += if working(s) > 0 { 0.085 } else { 0.04 }
+            s.lean = Aim { x: s.lean.x + (s.aim.x - s.lean.x) * 0.12, y: s.lean.y + (s.aim.y - s.lean.y) * 0.12 }
+            // While the volume is dragged, Spotify follows a few times a second.
+            if s.grab == .Some(Slider.Volume) && s.music.volume != s.volume_sent && s.fx.music_cmd.is_empty() { send_volume(mut s) }
             s.fx.anim = true
         }
         .Pipe => {}
         .Toggle => {
-            if s.open && s.pinned {
+            if s.open {
                 close_now(mut s, mut cmds)
             } else {
                 open_now(mut s, true)
                 cmds.after(std.time.millis(180), Msg.FocusField)
             }
         }
+        .Open => { if !s.open { open_now(mut s, false) } }
         .Hover(inside) => {
             if inside == s.hover { return }
             s.hover = inside
-            if inside && !s.open {
-                cmds.after(std.time.millis(200), Msg.MaybeOpen(s.gen))
-            } else if !inside && s.open && !s.pinned {
-                cmds.after(std.time.millis(450), Msg.MaybeClose(s.gen))
+            if inside {
+                s.held = false
+                if !s.open { cmds.after(std.time.millis(120), Msg.MaybeOpen(s.gen)) }
+            } else {
+                s.aim = Aim {}
+                if s.open && !s.held { cmds.after(std.time.millis(280), Msg.MaybeClose(s.gen)) }
+            }
+        }
+        .Pointer(x, y) => {
+            s.aim = Aim {
+                x: std.f32.clamp(x / open_w(s.screen) * 2.0 - 1.0, -1.0, 1.0)
+                y: std.f32.clamp(y / panel_h(s) * 2.0 - 1.0, -1.0, 1.0)
             }
         }
         .MaybeOpen(g) => { if g == s.gen && s.hover && !s.open { open_now(mut s, false) } }
-        .MaybeClose(g) => { if g == s.gen && !s.hover && !s.pinned && s.open { close_now(mut s, mut cmds) } }
+        .MaybeClose(g) => {
+            if g != s.gen || s.hover || s.held || !s.open { return }
+            // Don't vanish mid-sentence, spoken or typed, or mid-drag.
+            let typing = s.typed_ns > 0 && s.now_ns.saturating_sub(s.typed_ns) < 2500000000
+            if typing || s.grab.is_some() || speaking(s) {
+                cmds.after(std.time.millis(500), Msg.MaybeClose(g))
+            } else {
+                close_now(mut s, mut cmds)
+            }
+        }
         .Shrink(g) => { if g == s.gen && !s.open { s.big = false } }
         .Go(page) => go(mut s, page, mut cmds)
         .FocusField => {
@@ -556,11 +705,11 @@ pub fn update(mut s: Island, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Submit => submit(mut s)
         .EditTask(change) => {
-            s.pinned = true
+            s.typed_ns = s.now_ns
             let _ = s.task.apply_change(change)
         }
         .EditReply(change) => {
-            s.pinned = true
+            s.typed_ns = s.now_ns
             s.warn = ""
             let _ = s.reply.apply_change(change)
         }
@@ -618,6 +767,7 @@ pub fn update(mut s: Island, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .Play(c) => {
+            s.music_hold = s.ticks + 3
             s.fx.music_cmd = match c {
                 .Previous => "previous track"
                 .PlayPause => "playpause"
@@ -632,14 +782,49 @@ pub fn update(mut s: Island, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 _ => {}
             }
         }
-        .Seek(f) => {
-            s.music.pos_s = (std.f32.clamp(f, 0.0, 1.0) * s.music.dur_s.to_f32()).to_u64()
-            s.fx.music_cmd = "set player position to ${s.music.pos_s}"
+        .Drag(bar, f) => {
+            let at = std.f32.clamp(f, 0.0, 1.0)
+            s.grab = .Some(bar)
+            match bar {
+                .Seek => s.music.pos_s = (at * s.music.dur_s.to_f32()).to_u64()
+                .Volume => s.music.volume = (at * 100.0 + 0.5).to_u64()
+            }
         }
-        .Volume(f) => {
-            s.music.volume = (std.f32.clamp(f, 0.0, 1.0) * 100.0 + 0.5).to_u64()
-            s.fx.music_cmd = "set sound volume to ${s.music.volume}"
+        .Drop => {
+            match s.grab {
+                .Some(.Seek) => {
+                    s.fx.music_cmd = "set player position to ${s.music.pos_s}"
+                    s.music_hold = s.ticks + 3
+                }
+                .Some(.Volume) => send_volume(mut s)
+                .None => {}
+            }
+            s.grab = .None
         }
+        .Speak => {
+            if speaking(s) {
+                s.voice.send = true
+                s.fx.voice_finish = true
+                return
+            }
+            if !s.open { open_now(mut s, true) }
+            if s.page != .Agents && s.page != .Agent { s.page = .Agents }
+            s.voice.text = ""
+            s.voice.error = ""
+            s.voice.levels.clear()
+            s.voice.send = false
+            s.voice.stage = .Asking
+            s.fx.voice_start = true
+        }
+        .Hush => s.fx.voice_finish = true
+        .Unsay => {
+            s.voice.stage = .Off
+            s.voice.error = ""
+            s.fx.voice_reset = true
+        }
+        .Language => { if !s.voice.langs.is_empty() { s.voice.lang = (s.voice.lang + 1) % s.voice.langs.len() } }
+        .OpenUrl(url) => { if url.starts_with("https://") || url.starts_with("http://") { s.fx.open_url = move url } }
+        .Mute => s.muted = !s.muted
         .Quit => cmds.quit()
     }
     sync(mut s)

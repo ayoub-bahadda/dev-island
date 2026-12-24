@@ -3,8 +3,6 @@
 /// Rendered small and shown at twice the size for the pixel grain.
 namespace dev_island
 
-pub const HERO_W: u64 = 208
-pub const HERO_H: u64 = 36
 pub const DROP_N: u64 = 24
 
 priv const BAYER: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
@@ -78,18 +76,6 @@ pub fn blood(mut px: Vec<u8>, w: u64, h: u64, blobs: [Blob], stars: u64, twinkle
             px.push(255u8)
         }
     }
-}
-
-/// Four blobs drifting and merging across the hero strip at `phase`.
-pub fn hero_blobs(phase: f32) -> Vec<Blob> {
-    let w = HERO_W.to_f32()
-    let h = HERO_H.to_f32()
-    [
-        Blob { x: w * (0.30 + 0.20 * std.f32.sin(phase * 0.50)), y: h * (0.55 + 0.20 * std.f32.sin(phase * 0.90 + 1.0)), r: 9.5 },
-        Blob { x: w * (0.55 + 0.25 * std.f32.sin(phase * 0.37 + 2.0)), y: h * (0.45 + 0.25 * std.f32.sin(phase * 0.70)), r: 8.0 },
-        Blob { x: w * (0.72 + 0.18 * std.f32.sin(phase * 0.61 + 4.0)), y: h * (0.50 + 0.22 * std.f32.sin(phase * 0.53 + 2.5)), r: 6.5 },
-        Blob { x: w * (0.15 + 0.10 * std.f32.sin(phase * 0.83 + 5.0)), y: h * (0.40 + 0.30 * std.f32.sin(phase * 0.47 + 3.0)), r: 3.0 },
-    ]
 }
 
 /// A single drop for the closed island's ear.

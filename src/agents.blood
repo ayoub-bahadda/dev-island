@@ -42,7 +42,7 @@ pub struct Hub {
 }
 
 /// Longest reply kept for display.
-priv const TEXT_CAP: u64 = 6000
+priv const TEXT_CAP: u64 = 20000
 
 /// Subscription sign-ins offered, in this order. API-key providers need the terminal: omp
 /// refuses to take secrets over RPC.

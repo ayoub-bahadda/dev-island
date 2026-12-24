@@ -15,6 +15,15 @@ pub extern service IslandSys {
     fn agent_take(slot: i32, mut out: [u8]) -> i32 = "island_agent_take"
     fn agent_send(slot: i32, line: [u8]) -> i32 = "island_agent_send"
     fn agent_close(slot: i32) = "island_agent_close"
+    fn queue(cmd: [u8]) = "island_queue"
+    fn voice_start(lang: [u8]) = "island_voice_start"
+    fn voice_finish() = "island_voice_finish"
+    fn voice_reset() = "island_voice_reset"
+    fn voice_state() -> i32 = "island_voice_state"
+    fn voice_level() -> f64 = "island_voice_level"
+    fn voice_local(lang: [u8]) -> i32 = "island_voice_local"
+    fn voice_text(mut out: [u8]) -> i32 = "island_voice_text"
+    fn voice_langs(mut out: [u8]) -> i32 = "island_voice_langs"
 }
 
 /// Starts `cmd` in `dir`; its slot, or -1.
@@ -113,6 +122,51 @@ pub fn run_now(argv: [str]) needs { std.sys.Process, std.sys.Stdio } {
 /// (via a temp file and rename, so a reader never sees half of it). Returns at once.
 pub fn spawn_bg(script: str, out: str) needs { std.sys.Process, std.sys.Stdio } {
     run_now(["/bin/sh", "-c", "( ${script} ) >'${out}.tmp' 2>/dev/null </dev/null && mv -f '${out}.tmp' '${out}' &"])
+}
+
+/// Like `spawn_bg`, but one at a time and in order.
+pub fn queue_bg(script: str, out: str) needs { IslandSys } {
+    IslandSys.queue(std.bytes.of_str("( ${script} ) >'${out}.tmp' && mv -f '${out}.tmp' '${out}'").view_of())
+}
+
+priv fn voice_str(langs: bool) -> str needs { IslandSys } {
+    let px: Vec<u8> = Vec.with_capacity<u8>(8192)
+    for _ in 0..8192u64 { px.push(0u8) }
+    let n = if langs { IslandSys.voice_langs(mut px.items.slice_mut(0, 8192)) } else { IslandSys.voice_text(mut px.items.slice_mut(0, 8192)) }
+    if n <= 0 { return "" }
+    std.text.from_utf8_lossy(px.view_of()[0..n.to_u64()])
+}
+
+/// Languages the user can dictate in, preferred first.
+pub fn voice_languages() -> Vec<str> needs { IslandSys } { voice_str(true).lines() }
+
+/// Carries out the voice requests in `s.fx`, then reports what the microphone hears.
+pub fn run_voice(mut s: Island) needs { IslandSys } {
+    if s.voice.stage == .Off && !s.fx.voice_reset { return }
+    if s.fx.voice_start {
+        s.fx.voice_start = false
+        let lang = std.bytes.of_str(language(s))
+        s.voice.local = IslandSys.voice_local(lang.view_of()) == 1
+        s.voice.changed_ns = s.now_ns
+        IslandSys.voice_start(lang.view_of())
+    }
+    if s.fx.voice_finish {
+        s.fx.voice_finish = false
+        IslandSys.voice_finish()
+    }
+    let stage: Hearing = match IslandSys.voice_state() {
+        1 => .Asking
+        2 => .Listening
+        3 => .Finishing
+        4 => .Ready
+        5 => .Failed
+        _ => .Off
+    }
+    if s.voice.stage != .Off { hear(mut s, stage, voice_str(false), IslandSys.voice_level().to_f32()) }
+    if s.fx.voice_reset {
+        s.fx.voice_reset = false
+        IslandSys.voice_reset()
+    }
 }
 
 /// The output a background probe last finished writing (`""` before the first run).

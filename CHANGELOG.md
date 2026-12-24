@@ -6,6 +6,21 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-24
+
+### Added
+- Voice: dictate a task or a reply with the microphone button or ⌥⇧Space.
+- Ray-marched 3D blood behind the panel. It leans toward the pointer and speeds up while agents work.
+- Agents' replies are shown as markdown: headings, lists, code, tables, quotes and links.
+- Sounds when an agent finishes, asks or fails. Turn them off on the SYSTEM page.
+
+### Changed
+- The panel opens while the pointer is over it and closes when it leaves. No click needed.
+- The panel is narrower, and only as tall as its page needs.
+
+### Fixed
+- Volume and seek bars can be dragged, and no longer jump back after a change.
+
 ## [0.3.0] - 2026-12-24
 
 ### Added

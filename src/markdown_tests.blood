@@ -1,0 +1,58 @@
+namespace dev_island
+
+priv fn flat(l: MdLine) -> str {
+    let out = l.marker.clone()
+    for sp in l.spans { out.push(sp.text) }
+    out
+}
+
+test "inline: strong, code, emphasis, links and things that only look like them" {
+    let a = inline_spans("a **b `c`** and *d* [e](https://x.y)")
+    assert a.len() == 7
+    assert a[1].text == "b " && a[1].ink == .Strong && a[2].text == "c" && a[2].ink == .Code
+    assert a[4].text == "d" && a[4].ink == .Soft && a[6].ink == .Link && a[6].url == "https://x.y"
+    for same in ["2 * 3 * 4", "snake_case_name", "an open **bold", "`half", "[not a link]", "a * b"] {
+        let sp = inline_spans(same)
+        assert sp.len() == 1 && sp[0].text == same && sp[0].ink == .Body
+    }
+    let u = inline_spans("see https://a.b/c. ok")
+    assert u[1].url == "https://a.b/c" && u[2].text == ". ok"
+    assert inline_spans("\\*x\\*")[0].text == "*x*"
+}
+
+test "wrapping: never past the edge, punctuation stays with its word, long words are cut" {
+    let rows = wrap_spans(inline_spans("one two `three`, four"), 10)
+    assert rows.len() == 3
+    assert rows[1][0].text == "three" && rows[1][1].text == ","
+    for w in [8u64, 13, 40] {
+        for r in wrap_spans(inline_spans("héllo **wörld** aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa `x y` z"), w) {
+            let n: u64 = 0
+            for sp in r { n += columns(sp.text) }
+            assert n <= w && n > 0
+        }
+    }
+}
+
+test "blocks: headings, lists, tasks, quotes, rules and code" {
+    let m = markdown("# Title\nsome text\nmore\n\n- one\n  goes on\n  - two\n3. three\n- [x] did\n> said\n---\n```rust\nlet a = **1**;\n\n  b\n```\nend", 40)
+    let kinds: Vec<str> = []
+    for l in m { kinds.push(flat(l)) }
+    assert kinds[0] == "Title" && m[0].kind == .Heading && !m[0].gap
+    assert kinds[1] == "some text more"
+    assert kinds[2] == "▸one goes on" && m[2].gap && m[2].indent == 2
+    assert kinds[3] == "▸two" && m[3].indent == 4 && !m[3].gap
+    assert kinds[4] == "3.three" && kinds[5] == "■did"
+    assert kinds[6] == "said" && m[6].kind == .Quote && m[7].kind == .Rule
+    assert kinds[8] == "let a = **1**;" && m[8].kind == .Code && m[9].kind == .Code && kinds[10] == "  b"
+    assert kinds[11] == "end"
+}
+
+test "tables line up and shrink to fit; unfinished input is fine" {
+    let m = markdown("| Name | What |\n|---|:-:|\n| `a` | first |\n| long name | x |", 40)
+    assert m.len() == 3
+    assert flat(m[0]) == "Name       What" && flat(m[1]) == "a          first" && flat(m[2]) == "long name  x"
+    for l in markdown("| A | B |\n|---|---|\n| aaaaaaaaaaaaaaaaaaaaaaaaaaa | bbbbbbbbbbbbbbb |", 20) { assert columns(flat(l)) <= 20 }
+    assert markdown("", 40).is_empty()
+    assert flat(markdown("```\nstill typing", 40)[0]) == "still typing"
+    assert flat(markdown("| a |", 40)[0]) == "| a |"
+}

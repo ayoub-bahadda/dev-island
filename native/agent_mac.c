@@ -183,3 +183,28 @@ void island_agent_close(int32_t slot) {
         waitpid(pid, NULL, 0);
     });
 }
+
+// Runs `cmd` under /bin/sh after every command queued before it, without waiting. Spotify's
+// commands and status queries go through here, so a status can't be read before a change lands.
+void island_queue(const uint8_t *cmd, size_t n) {
+    static dispatch_queue_t queue;
+    if (!queue) queue = dispatch_queue_create("dev-island.serial", DISPATCH_QUEUE_SERIAL);
+    char *ccmd = c_string(cmd, n);
+    if (!ccmd) return;
+    dispatch_async(queue, ^{
+        posix_spawn_file_actions_t acts;
+        posix_spawnattr_t attr;
+        posix_spawn_file_actions_init(&acts);
+        posix_spawnattr_init(&attr);
+        for (int fd = 0; fd < 3; fd++) posix_spawn_file_actions_addopen(&acts, fd, "/dev/null", O_RDWR, 0);
+        posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
+        char *argv[] = {"/bin/sh", "-c", ccmd, NULL};
+        pid_t pid = 0;
+        if (posix_spawn(&pid, argv[0], &acts, &attr, argv, environ) == 0) {
+            while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+        }
+        posix_spawn_file_actions_destroy(&acts);
+        posix_spawnattr_destroy(&attr);
+        free(ccmd);
+    });
+}

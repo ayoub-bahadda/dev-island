@@ -1,0 +1,148 @@
+/// The island's sounds, synthesised here in Blood: a small choir singing "blood" when an agent is
+/// done, two drips when one has a question, and a low fall when one fails.
+namespace dev_island
+
+@derive(Copy, Eq) pub enum Cue { Done, Asks, Failed }
+
+pub const RATE: u64 = 32000
+
+priv const TAU: f32 = 6.2831855
+
+pub fn cue_file(c: Cue) -> str {
+    match c {
+        .Done => "done-1.wav"
+        .Asks => "asks-1.wav"
+        .Failed => "failed-1.wav"
+    }
+}
+
+/// The sound for an agent moving from one stage to another, if any.
+pub fn cue_for(before: Stage, after: Stage) -> Option<Cue> {
+    if before == after { return .None }
+    match after {
+        .Done => .Some(.Done)
+        .Asking => .Some(.Asks)
+        .Failed => .Some(.Failed)
+        _ => .None
+    }
+}
+
+/// A drop landing: a sine bent from `from` to `to` Hz as its cavity closes.
+priv fn drip(mut mix: Vec<f32>, at: f32, from: f32, to: f32, len: f32, gain: f32) {
+    let start = (at * RATE.to_f32()).to_u64()
+    let n = (len * RATE.to_f32()).to_u64()
+    let phase: f32 = 0.0
+    for i in 0..n {
+        if start + i >= mix.len() { break }
+        let u = i.to_f32() / n.to_f32()
+        phase += TAU * (from + (to - from) * u * u) / RATE.to_f32()
+        if phase > TAU { phase -= TAU }
+        let env = std.f32.min(u * 40.0, 1.0) * std.f32.exp(-5.0 * u)
+        mix[start + i] = mix[start + i] + std.f32.sin(phase) * env * gain
+    }
+}
+
+/// Mouth shapes over time: when (s), three formants (Hz) and loudness. b, l, uh, uh, d.
+priv const MOUTH: [[f32; 5]; 7] = [
+    [0.00, 220.0, 800.0, 2200.0, 0.0],
+    [0.04, 340.0, 1000.0, 2500.0, 0.55],
+    [0.13, 380.0, 1050.0, 2600.0, 0.65],
+    [0.24, 640.0, 1190.0, 2450.0, 1.0],
+    [0.95, 600.0, 1150.0, 2400.0, 0.72],
+    [1.12, 320.0, 1650.0, 2600.0, 0.20],
+    [1.18, 260.0, 1700.0, 2600.0, 0.0],
+]
+
+priv fn mouth(t: f32) -> [f32; 5] {
+    let k: u64 = 1
+    while k < 6 && MOUTH[k][0] < t { k += 1 }
+    let a = MOUTH[k - 1]
+    let b = MOUTH[k]
+    let u = std.f32.clamp((t - a[0]) / (b[0] - a[0]), 0.0, 1.0)
+    [t, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u, a[3] + (b[3] - a[3]) * u, a[4] + (b[4] - a[4]) * u]
+}
+
+/// One singer on `note` Hz, starting `late` seconds in.
+priv fn sing(mut mix: Vec<f32>, note: f32, late: f32, gain: f32) {
+    let phase: f32 = 0.0
+    let skip = (late * RATE.to_f32()).to_u64()
+    let n = (1.18 * RATE.to_f32()).to_u64()
+    let partials = std.num.min<u64>((3600.0 / note).to_u64(), 26)
+    let amp: Vec<f32> = []
+    for _ in 0..partials { amp.push(0.0) }
+    for i in 0..n {
+        let t = i.to_f32() / RATE.to_f32()
+        if i % 64 == 0 {
+            let m = mouth(t)
+            for k in 0..partials {
+                let h = note * (k + 1).to_f32()
+                let a = 1.0 / (1.0 + std.f32.pow((h - m[1]) / 90.0, 2.0))
+                let b = 0.55 / (1.0 + std.f32.pow((h - m[2]) / 110.0, 2.0))
+                let d = 0.22 / (1.0 + std.f32.pow((h - m[3]) / 170.0, 2.0))
+                amp[k] = (a + b + d + 0.03) * m[4] / std.f32.sqrt((k + 1).to_f32())
+            }
+        }
+        // Scoops up into the note, then wavers.
+        let bend = 1.0 - 0.06 * std.f32.exp(-t * 14.0) + 0.006 * std.f32.sin(TAU * 5.1 * t + late * 90.0) * std.f32.min(t * 2.0, 1.0)
+        phase += TAU * note * bend / RATE.to_f32()
+        if phase > TAU { phase -= TAU }
+        let v: f32 = 0.0
+        for k in 0..partials { v += std.f32.sin(phase * (k + 1).to_f32()) * amp[k] }
+        if skip + i < mix.len() { mix[skip + i] = mix[skip + i] + v * gain }
+    }
+}
+
+/// The samples of `cue`, -1..=1.
+pub fn render_cue(cue: Cue) -> Vec<f32> {
+    let secs: f32 = if cue == .Done { 1.9 } else { 0.7 }
+    let mix: Vec<f32> = []
+    for _ in 0..(secs * RATE.to_f32()).to_u64() { mix.push(0.0) }
+    match cue {
+        .Done => {
+            // An open D, with the octave on top.
+            sing(mut mix, 146.83, 0.0, 1.0)
+            sing(mut mix, 220.0, 0.012, 0.8)
+            sing(mut mix, 293.66, 0.021, 0.6)
+            drip(mut mix, 1.24, 480.0, 1500.0, 0.16, 0.9)
+        }
+        .Asks => {
+            drip(mut mix, 0.0, 420.0, 1150.0, 0.18, 1.0)
+            drip(mut mix, 0.17, 620.0, 1800.0, 0.20, 0.9)
+        }
+        .Failed => {
+            drip(mut mix, 0.0, 330.0, 120.0, 0.45, 1.0)
+            drip(mut mix, 0.02, 165.0, 60.0, 0.55, 0.9)
+        }
+    }
+    // A little room, then the level brought to a fixed peak.
+    let echo = RATE * 11 / 100
+    for i in echo..mix.len() { mix[i] = mix[i] + mix[i - echo] * 0.26 }
+    let peak: f32 = 0.001
+    for v in mix { peak = std.f32.max(peak, std.f32.abs(v)) }
+    let fade = (RATE / 20).to_f32()
+    for i in 0..mix.len() { mix[i] = mix[i] / peak * 0.8 * std.f32.min((mix.len() - i).to_f32() / fade, 1.0) }
+    mix
+}
+
+/// `samples` as a mono 16-bit WAV file.
+pub fn wav(samples: Vec<f32>) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(44 + samples.len() * 2)
+    let data = (samples.len() * 2).to_u32()
+    b.push_str("RIFF")
+    b.push_u32_le(36u32 + data)
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(16u32)
+    b.push_u16_le(1u16)
+    b.push_u16_le(1u16)
+    b.push_u32_le(RATE.to_u32())
+    b.push_u32_le((RATE * 2).to_u32())
+    b.push_u16_le(2u16)
+    b.push_u16_le(16u16)
+    b.push_str("data")
+    b.push_u32_le(data)
+    for v in samples {
+        let s = (std.f32.clamp(v, -1.0, 1.0) * 32767.0).to_i64()
+        b.push_u16_le((s & 65535).to_u16())
+    }
+    std.bytes.Bytes.into_vec(move b)
+}

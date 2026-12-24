@@ -1,0 +1,379 @@
+/// Markdown laid out for a monospace panel: agents' replies become wrapped lines of inked spans.
+/// Unclosed markers stay as typed, so a reply reads well while it is still streaming.
+namespace dev_island
+
+@derive(Copy, Eq) pub enum Ink { Body, Strong, Soft, Code, Link }
+
+@derive(Eq) pub struct Span {
+    text: str
+    ink: Ink = .Body
+    url: str = ""
+}
+
+@derive(Copy, Eq) pub enum LineKind { Text, Heading, Code, Quote, Rule }
+
+@derive(Eq) pub struct MdLine {
+    kind: LineKind = .Text
+    /// Columns before the text.
+    indent: u64 = 0
+    /// Bullet or number drawn inside the indent.
+    marker: str = ""
+    spans: Vec<Span> = []
+    /// Starts a new block: gets space above.
+    gap: bool = false
+}
+
+/// Characters in `s`, which is columns in a monospace face.
+pub fn columns(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() { if s.byte(i) & 0xc0u8 != 0x80u8 { n += 1 } }
+    n
+}
+
+/// Byte offset of column `n`.
+priv fn byte_at(s: str, n: u64) -> u64 {
+    let seen: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) & 0xc0u8 != 0x80u8 {
+            if seen == n { return i }
+            seen += 1
+        }
+    }
+    s.len()
+}
+
+priv fn word_byte(s: str, i: u64) -> bool {
+    if i >= s.len() { return false }
+    let b = s.byte(i)
+    is_name_byte(b) && b != 45u8 && b != 95u8 || b >= 128u8
+}
+
+/// Splits one paragraph into inked spans.
+pub fn inline_spans(s: str) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let plain: str = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let rest = s[i..s.len()].clone()
+        let ink: Ink = .Body
+        let open: u64 = 0
+        let close = std.u64.MAX
+        if rest.starts_with("`") {
+            open = 1
+            ink = .Code
+            close = rest.find_from("`", 1) ?? std.u64.MAX
+        } else if rest.starts_with("**") || (rest.starts_with("__") && !word_byte(s, i.wrapping_sub(1))) {
+            open = 2
+            ink = .Strong
+            close = rest.find_from(rest[0..2].clone(), 2) ?? std.u64.MAX
+        } else if rest.starts_with("*") || (rest.starts_with("_") && !word_byte(s, i.wrapping_sub(1))) {
+            open = 1
+            ink = .Soft
+            close = rest.find_from(rest[0..1].clone(), 1) ?? std.u64.MAX
+            // `2 * 3 * 4` and `snake_case` are not emphasis.
+            if rest.len() > 1 && is_space(rest.byte(1)) { close = std.u64.MAX }
+            if close != std.u64.MAX && (is_space(rest.byte(close - 1)) || (rest.starts_with("_") && word_byte(rest, close + 1))) { close = std.u64.MAX }
+        }
+        if close != std.u64.MAX && close > open {
+            if !plain.is_empty() { out.push(Span { text: std.mem.replace<str>(mut plain, "") }) }
+            let inner = rest[open..close].clone()
+            if ink == .Code {
+                out.push(Span { text: inner, ink })
+            } else {
+                // Emphasis may hold code and links; what has no ink of its own takes this one.
+                for sp in move inline_spans(inner) {
+                    if sp.ink == .Body { sp.ink = ink }
+                    out.push(move sp)
+                }
+            }
+            i += close + open
+            continue
+        }
+        if rest.starts_with("[") {
+            let mid = rest.find("](") ?? std.u64.MAX
+            let end = if mid == std.u64.MAX { std.u64.MAX } else { rest.find_from(")", mid) ?? std.u64.MAX }
+            if end != std.u64.MAX && mid > 1 {
+                if !plain.is_empty() { out.push(Span { text: std.mem.replace<str>(mut plain, "") }) }
+                out.push(Span { text: rest[1..mid].clone().replace("`", "").clone(), ink: .Link, url: rest[mid + 2..end].clone() })
+                i += end + 1
+                continue
+            }
+        }
+        if rest.starts_with("https://") || rest.starts_with("http://") {
+            let end: u64 = 0
+            while end < rest.len() && !is_space(rest.byte(end)) && rest.byte(end) != 41u8 && rest.byte(end) != 62u8 { end += 1 }
+            while end > 8 && (rest.byte(end - 1) == 46u8 || rest.byte(end - 1) == 44u8) { end -= 1 }
+            if !plain.is_empty() { out.push(Span { text: std.mem.replace<str>(mut plain, "") }) }
+            let url = rest[0..end].clone()
+            out.push(Span { text: url.clone(), ink: .Link, url })
+            i += end
+            continue
+        }
+        // A backslash keeps the next punctuation mark literal.
+        if rest.len() > 1 && rest.byte(0) == 92u8 && !word_byte(rest, 1) && !is_space(rest.byte(1)) {
+            plain.push(rest[1..2])
+            i += 2
+            continue
+        }
+        let step: u64 = 1
+        while i + step < s.len() && s.byte(i + step) & 0xc0u8 == 0x80u8 { step += 1 }
+        plain.push(rest[0..step])
+        i += step
+    }
+    if !plain.is_empty() { out.push(Span { text: plain }) }
+    out
+}
+
+/// One word of a paragraph; `glued` words follow the previous one without a space.
+priv struct Atom { span: Span, glued: bool }
+
+priv fn atoms(spans: Vec<Span>, wide: u64) -> Vec<Atom> {
+    let out: Vec<Atom> = []
+    let space = true
+    for sp in spans {
+        let from: u64 = 0
+        for i in 0..sp.text.len() + 1 {
+            let end = i == sp.text.len()
+            if !end && !is_space(sp.text.byte(i)) { continue }
+            let word = sp.text[from..i].clone()
+            let glued = !space
+            // A word wider than the panel is cut to fit.
+            while columns(word) > wide {
+                let cut = byte_at(word, wide)
+                out.push(Atom { span: Span { text: word[0..cut].clone(), ink: sp.ink, url: sp.url.clone() }, glued })
+                word = word[cut..word.len()].clone()
+                glued = false
+            }
+            if !word.is_empty() { out.push(Atom { span: Span { text: word, ink: sp.ink, url: sp.url.clone() }, glued }) }
+            space = !end || (space && i == from)
+            from = i + 1
+        }
+    }
+    out
+}
+
+/// Breaks `spans` into rows of at most `wide` columns, keeping glued words together.
+pub fn wrap_spans(spans: Vec<Span>, wide: u64) -> Vec<Vec<Span>> {
+    let words = atoms(spans, wide)
+    let rows: Vec<Vec<Span>> = []
+    let row: Vec<Span> = []
+    let used: u64 = 0
+    for i in 0..words.len() {
+        let w = words[i]
+        let need = columns(w.span.text)
+        if !w.glued {
+            let j = i + 1
+            while j < words.len() && words[j].glued {
+                need += columns(words[j].span.text)
+                j += 1
+            }
+        }
+        let lead: u64 = if used > 0 && !w.glued { 1 } else { 0 }
+        let fits = used + lead + need <= wide || used == 0
+        if !fits {
+            rows.push(std.mem.replace<Vec<Span>>(mut row, []))
+            used = 0
+            lead = 0
+        }
+        let text = if lead == 1 { " ${w.span.text}" } else { w.span.text.clone() }
+        used += columns(text)
+        // Neighbours in the same ink become one run of text.
+        let last = row.len()
+        if last > 0 && row[last - 1].ink == w.span.ink && row[last - 1].url == w.span.url {
+            row[last - 1].text.push(text)
+        } else if lead == 1 && last > 0 {
+            row[last - 1].text.push(" ")
+            row.push(Span { text: w.span.text.clone(), ink: w.span.ink, url: w.span.url.clone() })
+        } else {
+            row.push(Span { text, ink: w.span.ink, url: w.span.url.clone() })
+        }
+    }
+    if !row.is_empty() { rows.push(row) }
+    rows
+}
+
+priv fn flow(mut out: Vec<MdLine>, text: str, wide: u64, kind: LineKind, indent: u64, marker: str, gap: bool) {
+    let room = std.num.max<u64>(wide.saturating_sub(indent), 8)
+    let first = true
+    for row in move wrap_spans(inline_spans(text), room) {
+        out.push(MdLine { kind, indent, marker: if first { marker.clone() } else { "" }, spans: move row, gap: first && gap })
+        first = false
+    }
+}
+
+priv fn cells(row: str) -> Vec<str> {
+    let t = row.trim()
+    let a: u64 = if t.starts_with("|") { 1 } else { 0 }
+    let b = if t.len() > a && t.ends_with("|") { t.len() - 1 } else { t.len() }
+    let out: Vec<str> = []
+    let inner = t[a..b].clone()
+    for cell in inner.split("|") {
+        // Tables are set in one ink, so inline markers are dropped.
+        let plain: str = ""
+        for sp in inline_spans(cell.trim()) { plain.push(sp.text) }
+        out.push(plain)
+    }
+    out
+}
+
+priv fn is_divider(row: str) -> bool {
+    let t = row.trim()
+    if !t.contains("-") { return false }
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b != 45u8 && b != 58u8 && b != 124u8 && b != 32u8 { return false }
+    }
+    true
+}
+
+priv fn table(mut out: Vec<MdLine>, rows: Vec<str>, wide: u64) {
+    let grid: Vec<Vec<str>> = []
+    for r in rows { if !is_divider(r) { grid.push(cells(r)) } }
+    let size: Vec<u64> = []
+    for r in grid {
+        for k in 0..r.len() {
+            if k == size.len() { size.push(0) }
+            size[k] = std.num.max<u64>(size[k], columns(r[k]))
+        }
+    }
+    if size.is_empty() { return }
+    // Too wide: the widest column gives way first.
+    let spare = 2 * (size.len() - 1)
+    loop {
+        let sum = spare
+        let big: u64 = 0
+        for k in 0..size.len() {
+            sum += size[k]
+            if size[k] > size[big] { big = k }
+        }
+        if sum <= wide || size[big] <= 3 { break }
+        size[big] -= 1
+        continue
+    }
+    for i in 0..grid.len() {
+        let text: str = ""
+        for k in 0..grid[i].len() {
+            let cell = grid[i][k].clone()
+            if columns(cell) > size[k] { cell = "${cell[0..byte_at(cell, size[k] - 1)]}…" }
+            text.push(cell)
+            if k + 1 < size.len() { for _ in 0..size[k] + 2 - columns(cell) { text.push(" ") } }
+        }
+        out.push(MdLine { spans: [Span { text, ink: if i == 0 { .Strong } else { .Body } }], gap: i == 0 })
+    }
+}
+
+priv fn leading(line: str) -> u64 {
+    let n: u64 = 0
+    while n < line.len() && (line.byte(n) == 32u8 || line.byte(n) == 9u8) { n += 1 }
+    n
+}
+
+/// Length of a list marker at the start of `t` (`- `, `* `, `+ `, `12. `, `3) `), else 0.
+priv fn list_marker(t: str) -> u64 {
+    if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") { return 2 }
+    let n: u64 = 0
+    while n < t.len() && n < 4 && t.byte(n) >= 48u8 && t.byte(n) <= 57u8 { n += 1 }
+    if n > 0 && n + 1 < t.len() && (t.byte(n) == 46u8 || t.byte(n) == 41u8) && t.byte(n + 1) == 32u8 { return n + 2 }
+    0
+}
+
+/// Lays `text` out in `wide` columns.
+pub fn markdown(text: str, wide: u64) -> Vec<MdLine> {
+    let out: Vec<MdLine> = []
+    let lines = text.lines()
+    let para: str = ""
+    let gap = false
+    let was_list = false
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].clone()
+        let t = line.trim()
+        let mark = list_marker(t)
+        let hashes: u64 = 0
+        while hashes < t.len() && t.byte(hashes) == 35u8 { hashes += 1 }
+        let heading = hashes > 0 && hashes <= 6 && hashes < t.len() && t.byte(hashes) == 32u8
+        let fence = t.starts_with("```") || t.starts_with("~~~")
+        let rule = t == "---" || t == "***" || t == "___"
+        let is_table = t.starts_with("|") && i + 1 < lines.len() && is_divider(lines[i + 1])
+        let quote = t.starts_with(">")
+        if t.is_empty() || mark > 0 || heading || fence || rule || is_table || quote {
+            if !para.is_empty() { flow(mut out, std.mem.replace<str>(mut para, ""), wide, .Text, 0, "", gap) }
+            gap = true
+        }
+        i += 1
+        if t.is_empty() { continue }
+        if fence {
+            let bar = t[0..3].clone()
+            let first = true
+            while i < lines.len() && !lines[i].trim().starts_with(bar) {
+                let code = lines[i].replace("\t", "    ")
+                loop {
+                    let cut = byte_at(code, std.num.max<u64>(wide.saturating_sub(2), 8))
+                    out.push(MdLine { kind: .Code, spans: [Span { text: code[0..cut].clone(), ink: .Code }], gap: first })
+                    first = false
+                    if cut >= code.len() { break }
+                    code = code[cut..code.len()].clone()
+                    continue
+                }
+                i += 1
+            }
+            i += 1
+            was_list = false
+        } else if is_table {
+            let rows: Vec<str> = [line]
+            while i < lines.len() && lines[i].trim().starts_with("|") {
+                rows.push(lines[i].clone())
+                i += 1
+            }
+            table(mut out, rows, wide)
+            was_list = false
+        } else if heading {
+            flow(mut out, t[hashes..t.len()].trim(), wide, .Heading, 0, "", true)
+            was_list = false
+        } else if rule {
+            out.push(MdLine { kind: .Rule, gap: true })
+            was_list = false
+        } else if quote {
+            flow(mut out, t[1..t.len()].trim(), wide, .Quote, 2, "", !was_list)
+        } else if mark > 0 {
+            let depth = std.num.min<u64>(leading(line) / 2, 4)
+            let item = t[mark..t.len()].clone()
+            let sign = if mark == 2 && !(t.byte(0) >= 48u8 && t.byte(0) <= 57u8) { "▸" } else { t[0..mark - 1].clone() }
+            if item.starts_with("[ ] ") {
+                sign = "□"
+                item = item[4..item.len()].clone()
+            } else if item.starts_with("[x] ") || item.starts_with("[X] ") {
+                sign = "■"
+                item = item[4..item.len()].clone()
+            }
+            // Wrapped source lines belong to the item above them.
+            while i < lines.len() {
+                let more = lines[i].trim()
+                if more.is_empty() || leading(lines[i]) == 0 || list_marker(more) > 0 || more.starts_with("```") { break }
+                item.push(" ")
+                item.push(more)
+                i += 1
+            }
+            flow(mut out, item, wide, .Text, depth * 2 + columns(sign) + 1, sign, !was_list)
+            was_list = true
+        } else {
+            if !para.is_empty() { para.push(" ") }
+            para.push(t)
+            was_list = false
+        }
+    }
+    if !para.is_empty() { flow(mut out, para, wide, .Text, 0, "", gap) }
+    if !out.is_empty() { out[0].gap = false }
+    out
+}
+
+/// The first words of `text` without its markdown, about `n` columns.
+pub fn plain_start(text: str, n: u64) -> str {
+    let out: str = ""
+    for l in markdown(text, 120) {
+        if columns(out) >= n { break }
+        if !out.is_empty() { out.push(" ") }
+        for sp in l.spans { out.push(sp.text) }
+    }
+    out
+}

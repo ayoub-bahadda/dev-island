@@ -1,6 +1,6 @@
-/// The island in blood-lang.org's language: black, one red, monospace, square corners. Black-on-red
-/// stamps mark what needs you, tabs are underlined capitals, bars are stippled ink over
-/// hatching, and a working agent sits in a turning reticle.
+/// The island in blood-lang.org's language: black, one red, monospace, square corners, over a live
+/// 3D pool of blood. Black-on-red stamps mark what needs you, tabs are underlined capitals, bars
+/// are stippled ink over hatching, and a working agent sits in a turning reticle.
 namespace dev_island
 
 priv const RED: u32 = 0xdc1f3au32
@@ -57,34 +57,47 @@ priv fn action(key: str, label: str, mut v: ui.View<Msg>, move msg: Msg) {
 
 /// A list row that lights up under the pointer.
 priv fn row_style(mut v: ui.View<Msg>) -> ui.StyleId {
-    v.style(ui.Style { hover_bg: .Some(c(BOX, 1.0)), pressed_bg: .Some(c(LINE, 1.0)) })
+    v.style(ui.Style { hover_bg: .Some(c(BLACK, 0.62)), pressed_bg: .Some(c(LINE, 0.9)) })
 }
 
 pub fn draw(id: Win, s: Island, mut v: ui.View<Msg>) {
     let sc = s.screen
     let ch = closed_h(sc)
     let w = v.spring("w", if s.open { open_w(sc) } else { closed_w(sc) }, ui.motion.MORPH)
-    let h = v.spring("h", if s.open { open_h(sc) } else { ch }, ui.motion.MORPH)
+    let h = v.spring("h", if s.open { ch + panel_h(s) } else { ch }, ui.motion.MORPH)
     let rad = v.spring("r", if s.open { 14.0 } else { ch * 0.34 }, ui.motion.MORPH)
     let reveal = v.spring("reveal", if s.open { 1.0 } else { 0.0 }, ui.motion.SWIFT)
     let hovering = s.hover
     v.key(ui.KeyIn.Hotkey { id: 1u32 }, ui.Mods {}, Msg.Toggle)
+    v.key(ui.KeyIn.Hotkey { id: 2u32 }, ui.Mods {}, Msg.Speak)
     if s.open {
-        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Back)
-        if s.page == .Agents || s.page == .Agent || s.page == .Accounts { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Submit) }
+        v.key(ui.KeyIn.Escape, ui.Mods {}, if speaking(s) { Msg.Unsay } else { Msg.Back })
+        if speaking(s) {
+            v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Speak)
+        } else if s.page == .Agents || s.page == .Agent || s.page == .Accounts { v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Submit) }
     }
 
     v.row("root", ui.Box { h: .Fill, justify: .Center, align: .Start }) { mut v =>
-        v.col("island", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style {
+        v.stack("island", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style {
             bg: .Some(c(BLACK, 1.0)), clip_children: true
             radii: .Some(ui.CornerRadii { bl: rad, br: rad })
         }) }) { mut v =>
-            bar(s, ch, mut v)
-            if reveal > 0.02 && h > ch + 50.0 { panel(s, reveal, mut v) }
+            if reveal > 0.02 && !s.tex_scene.is_none() {
+                // Bright on the empty page, dim behind anything to read.
+                let glow = v.spring("glow", if s.page == .Agents && s.agents.is_empty() && !speaking(s) { 0.8 } else { 0.36 }, ui.motion.SWIFT)
+                v.col("pool", ui.Box { style: v.style(ui.Style { opacity: reveal * glow }) }) { mut v =>
+                    v.rect("sky", ui.Box { h: .Fixed { pt: ch } })
+                    v.image("scene", ui.Size { w: SCENE_W.to_f32() * GRAIN, h: SCENE_H.to_f32() * GRAIN }, s.tex_scene)
+                }
+            }
+            v.col("body", ui.Box { h: .Fill }) { mut v =>
+                bar(s, ch, mut v)
+                if reveal > 0.02 && h > ch + 40.0 { panel(s, reveal, mut v) }
+            }
         }
         v.on_input { move ev =>
             match ev.kind {
-                .Move => if hovering { ui.Reply.Pass } else { ui.Reply.Send(Msg.Hover(true)) }
+                .Move => ui.Reply.Send(if hovering { Msg.Pointer(ev.x, ev.y - ch) } else { Msg.Hover(true) })
                 .Leave => ui.Reply.Send(Msg.Hover(false))
                 _ => ui.Reply.Pass
             }
@@ -108,7 +121,7 @@ priv fn eq(s: Island, mut v: ui.View<Msg>) {
 /// The strip beside the notch: blood and music on the left, the agents on the right.
 priv fn bar(s: Island, ch: f32, mut v: ui.View<Msg>) {
     v.row("bar", ui.Box { h: .Fixed { pt: ch }, align: .Center, pad: ui.Insets.xy(13.0, 0.0) }) { mut v =>
-        v.on_click(Msg.Toggle)
+        v.on_click(Msg.Open)
         v.row("left", ui.Box { w: .Fixed { pt: EAR - 17.0 }, align: .Center, gap: 6.0 }) { mut v =>
             v.image("drop", ui.Size { w: 16.0, h: 16.0 }, s.tex_drop)
             if s.music.ok { eq(s, mut v) }
@@ -117,7 +130,9 @@ priv fn bar(s: Island, ch: f32, mut v: ui.View<Msg>) {
         v.row("right", ui.Box { w: .Fixed { pt: EAR - 17.0 }, align: .Center, justify: .End, gap: 5.0 }) { mut v =>
             let asking = count(s, .Asking)
             let busy = working(s)
-            if asking > 0 {
+            if speaking(s) {
+                wave("ears", s, 34.0, 14.0, mut v)
+            } else if asking > 0 {
                 // Blinks once a second, the only motion the closed island makes for you.
                 if s.ticks % 2 == 0 || s.open { stamp("ask", "ASKS", mut v) } else { v.text("ask", "ASKS", mono(10.5, RED, mut v)) }
             } else if busy > 0 {
@@ -175,7 +190,7 @@ priv fn tab(label: str, on: bool, page: Page, mut v: ui.View<Msg>) {
 priv fn panel(s: Island, reveal: f32, mut v: ui.View<Msg>) {
     let inner = open_w(s.screen) - 32.0
     let agents = s.page != .Music && s.page != .System && s.page != .Accounts
-    v.col("panel", ui.Box { h: .Fill, gap: 11.0, pad: ui.Insets { left: 16.0, right: 16.0, top: 5.0, bottom: 12.0 }, style: v.style(ui.Style { opacity: reveal }) }) { mut v =>
+    v.col("panel", ui.Box { h: .Fill, gap: 9.0, pad: ui.Insets { left: 16.0, right: 16.0, top: 4.0, bottom: 9.0 }, style: v.style(ui.Style { opacity: reveal }) }) { mut v =>
         v.row("tabs", ui.Box { h: .Fixed { pt: 22.0 }, align: .Start, gap: 16.0 }) { mut v =>
             tab(if s.agents.is_empty() { "AGENTS" } else { "AGENTS [${s.agents.len()}]" }, agents, .Agents, mut v)
             tab("MUSIC", s.page == .Music, .Music, mut v)
@@ -185,7 +200,7 @@ priv fn panel(s: Island, reveal: f32, mut v: ui.View<Msg>) {
             v.text("clock", s.clock, mono(11.0, SOFT, mut v))
         }
         match s.page {
-            .Agents => home(s, inner, mut v)
+            .Agents => home(s, mut v)
             .Agent => agent(s, mut v)
             .Folders => folders(s, mut v)
             .Models => models(s, mut v)
@@ -196,20 +211,58 @@ priv fn panel(s: Island, reveal: f32, mut v: ui.View<Msg>) {
     }
 }
 
-/// The site's command box: a red marker, a field, and what Enter does.
-priv fn prompt(key: str, hint: str, f: ui.TextField, verb: str, task: bool, mut v: ui.View<Msg>) {
+/// The site's command box: a red marker, a field, and what Enter does. While you dictate, the
+/// field gives way to the sound of your voice.
+priv fn prompt(key: str, hint: str, f: ui.TextField, verb: str, task: bool, s: Island, mut v: ui.View<Msg>) {
     let ready = !f.value.trim().is_empty()
-    v.row(key, ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, gap: 6.0, pad: ui.Insets { left: 10.0, right: 7.0, top: 0.0, bottom: 0.0 }, style: v.style(ui.Style {
-        bg: .Some(c(BOX, 1.0)), border_w: 1.0, border: .Some(c(if ready { RED } else { LINE }, 1.0))
+    let talk = speaking(s)
+    v.row(key, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 6.0, pad: ui.Insets { left: 9.0, right: 5.0, top: 0.0, bottom: 0.0 }, style: v.style(ui.Style {
+        bg: .Some(c(BOX, 0.86)), border_w: 1.0, border: .Some(c(if ready || talk { RED } else { LINE }, 1.0))
     }) }) { mut v =>
-        v.text("m", "▸", mono(12.0, RED, mut v))
-        v.text_field("f", hint, f, ui.FieldSpec {
-            h: .Fixed { pt: 28.0 }
-            font: .Some(ui.Font { size_pt: 12.0, face: ui.FACE_MONO })
-            style: v.style(ui.Style { bg: .Some(c(BOX, 1.0)), color: .Some(c(if f.value.is_empty() { GRAY } else { WHITE }, 1.0)), caret_ink: .Some(c(RED, 1.0)) })
-        }, |move change| if task { Msg.EditTask(move change) } else { Msg.EditReply(move change) })
-        if ready { action("go", verb, mut v, Msg.Submit) }
+        if talk {
+            wave("wave", s, 74.0, 22.0, mut v)
+            let said = s.voice.text
+            let note = if s.voice.stage == .Asking { "waiting for the microphone" } else if s.voice.stage == .Finishing { "…" } else if s.voice.local { "speak" } else { "speak (Apple transcribes)" }
+            v.row("said", ui.Box { align: .Center }) { mut v =>
+                v.text("t", if said.is_empty() { note } else { tail(said, 24) }, mono(11.5, if said.is_empty() { GRAY } else { WHITE }, mut v))
+            }
+            link("stop", "edit", SOFT, mut v, Msg.Hush)
+            link("drop", "×", SOFT, mut v, Msg.Unsay)
+            action("go", verb, mut v, Msg.Speak)
+        } else {
+            v.text("m", "▸", mono(12.0, RED, mut v))
+            v.text_field("f", hint, f, ui.FieldSpec {
+                h: .Fixed { pt: 28.0 }
+                font: .Some(ui.Font { size_pt: 12.0, face: ui.FACE_MONO })
+                style: v.style(ui.Style { bg: .Some(c(BOX, 0.0)), color: .Some(c(if f.value.is_empty() { GRAY } else { WHITE }, 1.0)), caret_ink: .Some(c(RED, 1.0)) })
+            }, |move change| if task { Msg.EditTask(move change) } else { Msg.EditReply(move change) })
+            if s.voice.langs.len() > 1 { link("lang", language(s)[0..2], GRAY, mut v, Msg.Language) }
+            icon("mic", "mic.fill", "Dictate", false, mut v, Msg.Speak)
+            if ready { action("go", verb, mut v, Msg.Submit) }
+        }
     }
+    if !s.voice.error.is_empty() { v.text_box("verr", s.voice.error, .Fill, .Hug, mono(10.0, HOT, mut v)) }
+}
+
+/// The last `n` columns of `s`: what was just said.
+priv fn tail(s: str, n: u64) -> str {
+    let all = columns(s)
+    if all <= n { return s.clone() }
+    "…${s[byte_at(s, all - n)..s.len()]}"
+}
+
+/// Loudness over the last seconds as bars around a centre line, newest at the right.
+priv fn wave(key: str, s: Island, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let n = (w / 4.0).to_u64()
+    let have = s.voice.levels.len()
+    v.canvas(key, ui.Size { w, h }, |mut g, _| {
+        for i in 0..n {
+            let lvl: f32 = if have + i >= n { s.voice.levels[have + i - n] } else { 0.0 }
+            let x = i.to_f32() * 4.0 + 2.0
+            let half = 0.8 + lvl * (h * 0.5 - 1.0)
+            g.line(ui.canvas.Pt { x, y: h * 0.5 - half }, ui.canvas.Pt { x, y: h * 0.5 + half }, ui.canvas.StrokeStyle { width: 2.0, ink: c(if lvl > 0.55 { HOT } else { RED }, 1.0) })
+        }
+    })
 }
 
 priv fn setting(key: str, name: str, value: str, mut v: ui.View<Msg>, move msg: Msg) {
@@ -225,24 +278,18 @@ priv fn model_name(s: Island) -> str {
     if s.model.is_empty() { "default" } else { base(s.model) }
 }
 
-priv fn home(s: Island, w: f32, mut v: ui.View<Msg>) {
-    prompt("task", "what should an agent do?", s.task, "RUN", true, mut v)
+priv fn home(s: Island, mut v: ui.View<Msg>) {
+    prompt("task", "what should an agent do?", s.task, "RUN", true, s, mut v)
     v.row("set", ui.Box { align: .Center, gap: 14.0 }) { mut v =>
         setting("in", "in", "${clip(if s.dir.is_empty() { "…" } else { base(s.dir) }, 18)} ↗", mut v, Msg.Go(.Folders))
         setting("with", "with", "${clip(model_name(s), 18)} ↗", mut v, Msg.Go(.Models))
         v.space()
         setting("ask", "commands", if s.ask_first { "ask first" } else { "run freely" }, mut v, Msg.FlipAsk)
     }
-    if s.agents.is_empty() {
-        hero(s, w, mut v)
-        v.text("tip", "each task runs as its own agent, in the background.", mono(11.0, GRAY, mut v))
-        v.space()
-    } else {
-        v.scroll("list", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
-            for i in 0..s.agents.len() { agent_row(s, s.agents[s.agents.len() - 1 - i], mut v) }
-        }
+    v.scroll("list", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
+        for i in 0..s.agents.len() { agent_row(s, s.agents[s.agents.len() - 1 - i], mut v) }
     }
-    if s.music.ok { mini_music(s, w, mut v) }
+    if s.music.ok { mini_music(s, mut v) }
 }
 
 priv fn stage_word(a: Agent) -> str {
@@ -257,13 +304,13 @@ priv fn stage_word(a: Agent) -> str {
 }
 
 priv fn agent_row(s: Island, a: Agent, mut v: ui.View<Msg>) {
-    let sub = if a.stage == .Failed { a.error.clone() } else if busy_stage(a.stage) { a.doing.clone() } else { html_text(a.text) }
+    let sub = if a.stage == .Failed { a.error.clone() } else if busy_stage(a.stage) { a.doing.clone() } else { plain_start(a.text, 48) }
     v.row("a${a.id}", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(6.0, 5.0), style: row_style(mut v) }) { mut v =>
         v.on_click(Msg.OpenAgent(a.id))
         reticle("r", a.stage, s.phase * 6.0, mut v)
         v.col("t", ui.Box { gap: 2.0 }) { mut v =>
-            v.text("task", clip(a.task, 40), mono(12.0, WHITE, mut v))
-            v.text("sub", clip("${base(a.dir)} / $sub", 48), mono(10.0, GRAY, mut v))
+            v.text("task", clip(a.task, 34), mono(12.0, WHITE, mut v))
+            v.text("sub", clip("${base(a.dir)} / $sub", 42), mono(10.0, GRAY, mut v))
         }
         if a.stage == .Asking || (!busy_stage(a.stage) && !a.seen) {
             stamp("st", if a.stage == .Asking { "ASKS YOU" } else if a.stage == .Done { "DONE" } else { "LOOK" }, mut v)
@@ -279,7 +326,7 @@ priv fn agent(s: Island, mut v: ui.View<Msg>) {
     v.row("head", ui.Box { align: .Center, gap: 9.0 }) { mut v =>
         reticle("r", a.stage, s.phase * 6.0, mut v)
         v.col("t", ui.Box { gap: 2.0 }) { mut v =>
-            v.text("task", clip(a.task, 40), mono(12.0, WHITE, mut v))
+            v.text("task", clip(a.task, 34), mono(12.0, WHITE, mut v))
             v.text("sub", "${clip(base(a.dir), 22)} / ${stage_word(a)}", mono(10.0, GRAY, mut v))
         }
         if busy_stage(a.stage) { link("stop", "stop", SOFT, mut v, Msg.Stop(a.id)) }
@@ -289,13 +336,60 @@ priv fn agent(s: Island, mut v: ui.View<Msg>) {
         question_view(s, d, mut v)
         return
     }
-    v.scroll("out", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+    v.scroll("out", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
         if !a.error.is_empty() { v.text_box("err", a.error, .Fill, .Hug, mono(11.5, HOT, mut v)) }
-        if !a.text.is_empty() { v.text_box("text", a.text, .Fill, .Hug, mono(11.5, SOFT, mut v)) }
+        if !a.text.is_empty() { reply_text(a.text, open_w(s.screen) - 32.0, mut v) }
         if busy_stage(a.stage) { v.text_box("doing", "▸ ${clip(a.doing, 160)}", .Fill, .Hug, mono(11.0, HOT, mut v)) }
     }
     if a.slot >= 0 {
-        prompt("reply", if a.stage == .Working { "steer it" } else { "follow up" }, s.reply, "SEND", false, mut v)
+        prompt("reply", if a.stage == .Working { "steer it" } else { "follow up" }, s.reply, "SEND", false, s, mut v)
+    }
+}
+
+priv const TEXT_PT: f32 = 11.5
+
+/// An agent's markdown.
+priv fn reply_text(text: str, w: f32, mut v: ui.View<Msg>) {
+    let cell = v.measure_text("MMMMMMMMMM", ui.Font { size_pt: TEXT_PT, face: ui.FACE_MONO }) / 10.0
+    let wide = std.num.clamp<u64>((w / std.f32.max(cell, 4.0)).to_u64(), 20, 120)
+    let lines = markdown(text, wide)
+    for i in 0..lines.len() {
+        let l = lines[i]
+        if l.gap { v.rect("g${i}", ui.Box { h: .Fixed { pt: 7.0 } }) }
+        if l.kind == .Rule {
+            v.rect("r${i}", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(c(LINE, 1.0)) }) })
+            continue
+        }
+        let boxed = l.kind == .Code || l.kind == .Quote
+        let look = v.style(ui.Style { bg: if l.kind == .Code { .Some(c(BOX, 0.92)) } else { .None } })
+        v.row_ix(i, ui.Box { h: .Fixed { pt: 16.0 }, align: .Center, style: look }) { mut v =>
+            if boxed {
+                v.rect("bar", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(c(if l.kind == .Code { RED } else { GRAY }, 1.0)) }) })
+                v.rect("pad", ui.Box { w: .Fixed { pt: cell * 2.0 - 2.0 }, h: .Fixed { pt: 1.0 } })
+            } else if l.indent > 0 {
+                v.row("in", ui.Box { w: .Fixed { pt: cell * l.indent.to_f32() }, justify: .End, pad: ui.Insets { left: 0.0, right: cell, top: 0.0, bottom: 0.0 } }) { mut v =>
+                    if !l.marker.is_empty() { v.text("m", l.marker, mono(TEXT_PT, RED, mut v)) }
+                }
+            }
+            for k in 0..l.spans.len() {
+                let sp = l.spans[k]
+                let rgb = match sp.ink {
+                    .Body => if l.kind == .Heading { WHITE } else if l.kind == .Quote { GRAY } else { 0xc6c6c6u32 }
+                    .Strong => WHITE
+                    .Soft => 0xe3b7beu32
+                    .Code => if l.kind == .Code { 0xdededeu32 } else { 0xff8b98u32 }
+                    .Link => HOT
+                }
+                if sp.ink == .Link {
+                    v.row("s${k}", ui.Box { w: .Hug }) { mut v =>
+                        v.on_click(Msg.OpenUrl(sp.url.clone()))
+                        v.text("t", sp.text, live(TEXT_PT, rgb, WHITE, mut v))
+                    }
+                } else {
+                    v.text("s${k}", sp.text, mono(if l.kind == .Heading { 13.0 } else { TEXT_PT }, rgb, mut v))
+                }
+            }
+        }
     }
 }
 
@@ -320,7 +414,7 @@ priv fn question_view(s: Island, d: Dialog, mut v: ui.View<Msg>) {
     if !s.warn.is_empty() { v.text("warn", s.warn, mono(10.5, HOT, mut v)) }
     let last = d.at + 1 == d.fields.len()
     if takes_text(d) {
-        prompt("reply", if f.kind == .Text { "your answer" } else { "or your own answer" }, s.reply, if last { "SEND" } else { "NEXT" }, false, mut v)
+        prompt("reply", if f.kind == .Text { "your answer" } else { "or your own answer" }, s.reply, if last { "SEND" } else { "NEXT" }, false, s, mut v)
     }
     v.row("acts", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
         if d.answer == .Form && s.reply.value.trim().is_empty() { action("send", if last { "SEND" } else { "NEXT" }, mut v, Msg.Submit) }
@@ -400,8 +494,8 @@ priv fn accounts(s: Island, mut v: ui.View<Msg>) {
 
 // ---------- music ----------
 
-/// Stippled ink over hatching. With `send`, a press reports how far along it landed.
-priv fn meter(key: str, s: Island, w: f32, frac: f32, mut v: ui.View<Msg>, send: |f32| -> Msg) {
+/// Stippled ink over hatching.
+priv fn meter(key: str, s: Island, w: f32, frac: f32, mut v: ui.View<Msg>) {
     let h = BAR_H.to_f32() * 2.0
     // Textures are printed at one size and clipped, so the grain never stretches.
     let full = ui.Size { w: BAR_W.to_f32() * 2.0, h }
@@ -412,9 +506,24 @@ priv fn meter(key: str, s: Island, w: f32, frac: f32, mut v: ui.View<Msg>, send:
             v.image("i", full, s.tex_ink)
         }
     }
+}
+
+/// A meter that is pressed or dragged. Its target is taller than its ink.
+priv fn slider(key: str, bar: Slider, s: Island, w: f32, frac: f32, mut v: ui.View<Msg>) {
+    let held = s.grab == .Some(bar)
+    let at = std.f32.clamp(frac, 0.0, 1.0)
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 24.0 } }) { mut v =>
+        v.col("c", ui.Box { h: .Fill, justify: .Center }) { mut v => meter("m", s, w, frac, mut v) }
+        v.row("knob", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: at * (w - 3.0), right: 0.0, top: 0.0, bottom: 0.0 } }) { mut v =>
+            v.rect("k", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: if held { 22.0 } else { 16.0 } }, style: v.style(ui.Style { bg: .Some(c(WHITE, 1.0)) }) })
+        }
+    }
     v.on_input { move ev =>
+        let f = ev.x / std.f32.max(ev.rect.w, 1.0)
         match ev.kind {
-            .Down { .. } => ui.Reply.Send(send(ev.x / std.f32.max(ev.rect.w, 1.0)))
+            .Down { .. } => ui.Reply.Send(Msg.Drag(bar, f))
+            .Move => if held { ui.Reply.Send(Msg.Drag(bar, f)) } else { ui.Reply.Pass }
+            .Up { .. } | .Cancel => ui.Reply.Send(Msg.Drop)
             _ => ui.Reply.Pass
         }
     }
@@ -427,7 +536,7 @@ priv fn icon(key: str, name: str, label: str, on: bool, mut v: ui.View<Msg>, mov
 }
 
 /// Now playing, one line at the foot of the agents page.
-priv fn mini_music(s: Island, w: f32, mut v: ui.View<Msg>) {
+priv fn mini_music(s: Island, mut v: ui.View<Msg>) {
     let m = s.music
     v.row("mini", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
         v.row("go", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
@@ -445,36 +554,32 @@ priv fn mini_music(s: Island, w: f32, mut v: ui.View<Msg>) {
 priv fn music(s: Island, w: f32, mut v: ui.View<Msg>) {
     let m = s.music
     if !m.ok {
-        hero(s, w, mut v)
         v.text("off", "Spotify isn't playing. open it and it shows up here.", mono(11.0, GRAY, mut v))
         return
     }
-    let side: f32 = 168.0
-    let tw = w - side - 18.0
-    v.row("now", ui.Box { gap: 18.0 }) { mut v =>
+    let side: f32 = 112.0
+    let tw = w - side - 16.0
+    v.row("now", ui.Box { gap: 16.0 }) { mut v =>
         v.stack("cover", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, style: v.style(ui.Style { bg: .Some(c(BOX, 1.0)), clip_children: true }) }) { mut v =>
             if !s.tex_art.is_none() { v.image("art", ui.Size { w: side, h: side }, s.tex_art) }
         }
-        v.col("info", ui.Box { h: .Fixed { pt: side }, gap: 5.0 }) { mut v =>
+        v.col("info", ui.Box { h: .Fixed { pt: side }, gap: 4.0 }) { mut v =>
             stamp("st", if m.playing { "PLAYING" } else { "PAUSED" }, mut v)
-            v.text_box("track", clip(m.track, 44), .Fill, .Hug, mono(16.0, WHITE, mut v))
+            v.text_box("track", clip(m.track, 24), .Fill, .Hug, mono(15.0, WHITE, mut v))
             v.text("artist", clip(m.artist, 30), mono(11.5, SOFT, mut v))
             v.text("album", clip(m.album, 32), mono(10.5, GRAY, mut v))
             v.space()
             v.row("vol", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                 v.text("l", "vol", mono(10.5, GRAY, mut v))
-                meter("m", s, tw - 66.0, m.volume.to_f32() / 100.0, mut v, |f| Msg.Volume(f))
+                slider("m", .Volume, s, tw - 62.0, m.volume.to_f32() / 100.0, mut v)
                 v.text("n", "${m.volume}", mono(10.5, SOFT, mut v))
             }
         }
     }
-    v.col("time", ui.Box { gap: 5.0 }) { mut v =>
-        meter("seek", s, w, progress(m), mut v, |f| Msg.Seek(f))
-        v.row("t", ui.Box { align: .Center }) { mut v =>
-            v.text("pos", mss(m.pos_s), mono(10.5, WHITE, mut v))
-            v.space()
-            v.text("dur", mss(m.dur_s), mono(10.5, GRAY, mut v))
-        }
+    v.row("time", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        v.text_box("pos", mss(m.pos_s), .Fixed { pt: 34.0 }, .Hug, mono(10.5, WHITE, mut v))
+        slider("seek", .Seek, s, w - 84.0, progress(m), mut v)
+        v.text_box("dur", mss(m.dur_s), .Fixed { pt: 34.0 }, .Hug, mono(10.5, GRAY, mut v))
     }
     v.row("keys", ui.Box { align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
         icon("shuf", "shuffle", "Shuffle", m.shuffle, mut v, Msg.Play(.Shuffle))
@@ -487,15 +592,10 @@ priv fn music(s: Island, w: f32, mut v: ui.View<Msg>) {
 
 // ---------- system ----------
 
-/// The live blood texture.
-priv fn hero(s: Island, w: f32, mut v: ui.View<Msg>) {
-    v.image("hero", ui.Size { w, h: HERO_H.to_f32() * w / HERO_W.to_f32() }, s.tex_hero)
-}
-
 priv fn gauge(key: str, label: str, value: str, frac: f32, s: Island, w: f32, mut v: ui.View<Msg>) {
     v.row(key, ui.Box { align: .Center, gap: 10.0 }) { mut v =>
         v.text_box("l", label, .Fixed { pt: 34.0 }, .Hug, mono(11.0, SOFT, mut v))
-        meter("m", s, w - 150.0, frac, mut v, |_| Msg.Go(.System))
+        meter("m", s, w - 150.0, frac, mut v)
         v.space()
         v.text("v", value, mono(11.0, WHITE, mut v))
     }
@@ -524,7 +624,7 @@ priv fn system(s: Island, w: f32, mut v: ui.View<Msg>) {
         }
     }
     v.row("foot", ui.Box { align: .Center }) { mut v =>
-        v.text("q", "⌥space opens this anywhere", mono(10.0, GRAY, mut v))
+        link("mute", if s.muted { "sounds off" } else { "sounds on" }, SOFT, mut v, Msg.Mute)
         v.space()
         link("quit", "quit dev island", GRAY, mut v, Msg.Quit)
     }

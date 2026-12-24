@@ -29,6 +29,8 @@ app: build
 	@mkdir -p "$(APP)/Contents/MacOS"
 	cp $(BUILD)/dev-island "$(BIN)"
 	sed 's/__VERSION__/$(VERSION)/' packaging/Info.plist > "$(APP)/Contents/Info.plist"
+	@# Binds Info.plist to the binary, so macOS remembers permissions under the app's identifier.
+	codesign --force --sign - "$(APP)"
 	@echo "built $(APP) ($(VERSION))"
 
 install: app

@@ -69,39 +69,126 @@ test "kill needs a second press on the same pid" {
     assert s.fx.kill_pid == 7 && s.armed == 0
 }
 
-test "hover opens unpinned, click pins, a stale close is ignored" {
+test "the panel lives while the pointer is over it" {
     let s = Island {}
     let cmds = ui.Cmds<Msg>.new()
     update(mut s, Msg.Hover(true), mut cmds)
     update(mut s, Msg.MaybeOpen(s.gen), mut cmds)
-    assert s.open && s.big && !s.pinned
+    assert s.open && s.big
     let g = s.gen
-    update(mut s, Msg.Toggle, mut cmds)
-    assert s.open && s.pinned
     update(mut s, Msg.Hover(false), mut cmds)
+    update(mut s, Msg.Hover(true), mut cmds)
     update(mut s, Msg.MaybeClose(g), mut cmds)
     assert s.open
-    update(mut s, Msg.Toggle, mut cmds)
+    update(mut s, Msg.Go(.Music), mut cmds)
+    update(mut s, Msg.Hover(false), mut cmds)
+    update(mut s, Msg.MaybeClose(g), mut cmds)
     assert !s.open && s.big
     update(mut s, Msg.Shrink(s.gen), mut cmds)
     assert !s.big
 }
 
-test "blood texture has the requested size and opaque texels" {
-    let px: Vec<u8> = []
-    blood(mut px, HERO_W, HERO_H, hero_blobs(1.0).view_of(), 3, 0)
-    assert px.len() == HERO_W * HERO_H * 4
-    assert px[3] == 255u8
-    // Some texels are blood-red, some are black background.
-    let red: u64 = 0
-    let dark: u64 = 0
-    for i in 0..(HERO_W * HERO_H) {
-        let r = px[i * 4]
-        let g = px[i * 4 + 1]
-        if r >= 153u8 && g <= 102u8 { red += 1 }
-        if r <= 51u8 && g <= 51u8 { dark += 1 }
+test "opened by keyboard it waits for the pointer; talking and typing keep it" {
+    let s = Island { now_ns: 10000000000 }
+    let cmds = ui.Cmds<Msg>.new()
+    update(mut s, Msg.Toggle, mut cmds)
+    update(mut s, Msg.MaybeClose(s.gen), mut cmds)
+    assert s.open && s.held
+    update(mut s, Msg.Hover(true), mut cmds)
+    update(mut s, Msg.Hover(false), mut cmds)
+    s.voice.stage = .Listening
+    update(mut s, Msg.MaybeClose(s.gen), mut cmds)
+    assert s.open
+    s.voice.stage = .Off
+    s.typed_ns = 9000000000
+    update(mut s, Msg.MaybeClose(s.gen), mut cmds)
+    assert s.open
+    s.now_ns = 13000000000
+    update(mut s, Msg.MaybeClose(s.gen), mut cmds)
+    assert !s.open
+}
+
+test "volume follows the drag; an older report can't pull it back" {
+    let s = Island { ticks: 10 }
+    let cmds = ui.Cmds<Msg>.new()
+    s.music = Music { ok: true, track: "A", volume: 80, dur_s: 200 }
+    update(mut s, Msg.Drag(.Volume, 0.305), mut cmds)
+    merge_music(mut s, Music { ok: true, track: "A", volume: 80 })
+    assert s.music.volume == 31 && s.fx.music_cmd.is_empty()
+    update(mut s, Msg.Anim, mut cmds)
+    assert s.fx.music_cmd == "set sound volume to 31"
+    s.fx.music_cmd = ""
+    update(mut s, Msg.Drag(.Volume, 1.7), mut cmds)
+    update(mut s, Msg.Drop, mut cmds)
+    assert s.fx.music_cmd == "set sound volume to 100" && s.grab.is_none()
+    merge_music(mut s, Music { ok: true, track: "A", volume: 80 })
+    assert s.music.volume == 100
+    // A new track is news even then, and Spotify's off-by-one is not.
+    merge_music(mut s, Music { ok: true, track: "B", volume: 99 })
+    assert s.music.track == "B" && s.music.volume == 100
+    s.ticks = 20
+    merge_music(mut s, Music { ok: true, track: "B", volume: 40 })
+    assert s.music.volume == 40
+    s.fx.music_cmd = ""
+    s.music.dur_s = 200
+    update(mut s, Msg.Drag(.Seek, 0.5), mut cmds)
+    assert s.fx.music_cmd.is_empty()
+    update(mut s, Msg.Drop, mut cmds)
+    assert s.fx.music_cmd == "set player position to 100"
+}
+
+test "dictation: a pause fills the field, pressing again starts the agent" {
+    let s = Island { dir: "/tmp", now_ns: 1000000000 }
+    let cmds = ui.Cmds<Msg>.new()
+    update(mut s, Msg.Speak, mut cmds)
+    assert s.open && speaking(s) && s.fx.voice_start
+    hear(mut s, .Listening, "fix the", 0.1)
+    s.now_ns = 2000000000
+    hear(mut s, .Listening, "fix the tests", 0.1)
+    s.now_ns = 3500000000
+    hear(mut s, .Listening, "fix the tests", 0.0)
+    assert !s.fx.voice_finish
+    s.now_ns = 4100000000
+    hear(mut s, .Listening, "fix the tests", 0.0)
+    assert s.fx.voice_finish
+    hear(mut s, .Ready, "Fix the tests.", 0.0)
+    assert s.task.value == "Fix the tests." && s.agents.is_empty() && !speaking(s)
+    update(mut s, Msg.Speak, mut cmds)
+    update(mut s, Msg.Speak, mut cmds)
+    hear(mut s, .Ready, "And lint.", 0.0)
+    assert s.agents.len() == 1 && s.agents[0].task == "Fix the tests. And lint."
+    update(mut s, Msg.Speak, mut cmds)
+    hear(mut s, .Failed, "no microphone", 0.0)
+    assert s.voice.error == "no microphone" && !speaking(s) && s.fx.voice_reset
+}
+
+test "sounds: only for changes worth hearing, in a valid file" {
+    assert cue_for(.Working, .Done) == .Some(Cue.Done) && cue_for(.Done, .Done).is_none()
+    assert cue_for(.Working, .Asking) == .Some(Cue.Asks) && cue_for(.Asking, .Working).is_none() && cue_for(.Working, .Stopped).is_none()
+    for c in [Cue.Done, Cue.Asks, Cue.Failed] {
+        let mix = render_cue(c)
+        let peak: f32 = 0.0
+        for x in mix { peak = std.f32.max(peak, std.f32.abs(x)) }
+        assert peak > 0.5 && peak <= 0.81
+        assert wav(mix).len() == 44 + mix.len() * 2
     }
-    assert red > 100 && dark > 1000
+}
+
+test "the scene fills its texture, with blood in view and nothing below the panel" {
+    let px: Vec<u8> = []
+    render_scene(mut px, 3.0, 0.4, -0.2, 60.0)
+    assert px.len() == SCENE_W * SCENE_H * 4
+    let red: u64 = 0
+    let below: u64 = 0
+    for y in 0..SCENE_H {
+        for x in 0..SCENE_W {
+            let at = (y * SCENE_W + x) * 4
+            assert px[at + 3] == 255u8
+            if px[at] >= 102u8 && px[at + 1] <= 51u8 { red += 1 }
+            if y > 61 && px[at] > 0u8 { below += 1 }
+        }
+    }
+    assert red > 300 && below == 0
 }
 
 test "text helpers" {

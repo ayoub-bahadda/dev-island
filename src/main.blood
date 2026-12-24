@@ -1,12 +1,13 @@
 /// Dev Island: a Dynamic-Island-style HUD wrapped around the notch, drawn in Blood's own look.
 ///
-/// Hover it or press ⌥Space to open; click the strip to keep it open. Inside: coding agents (omp)
+/// It opens while the pointer is over it, or with ⌥Space; ⌥⇧Space dictates a task. Inside: coding agents (omp)
 /// you start, answer and steer from the notch, Spotify, and the machine: load, open ports and
 /// the active Azure subscription.
 /// `dev-island --docs DIR` renders the README images (see `docs.blood`).
 namespace dev_island
 
 priv const HOTKEY_ID: u32 = 1u32
+priv const VOICE_HOTKEY_ID: u32 = 2u32
 /// macOS virtual key code for Space.
 priv const KEY_SPACE: u32 = 49u32
 
@@ -19,7 +20,7 @@ fn shell(s: Island, mut sh: ui.app.Shell<Win, Msg>) {
         kind: .OverlayHud { size: ui.app.Size.new(w, h), visible: sc.known }
     })
     sh.every("tick", std.time.seconds(1), Msg.Tick)
-    if s.big { sh.every("anim", std.time.millis(80), Msg.Anim) }
+    if s.big { sh.every("anim", std.time.millis(50), Msg.Anim) }
     for fd in s.fds { sh.fd(fd, Msg.Pipe) }
 }
 
@@ -37,11 +38,11 @@ priv fn on_tick(mut s: Island, dir: str) needs { std.sys.Clock, std.sys.Process,
 
     // Pick up what the background probes finished, then start the next ones.
     s.ports = parse_lsof(read_result("${dir}/ports"))
-    s.music = parse_music(read_result("${dir}/music"))
+    merge_music(mut s, parse_music(read_result("${dir}/music")))
     if s.music.ok && s.music.playing && s.ticks % 2 == 1 { s.music.pos_s += 1 }
     let fast = s.open || s.fx.refresh
     if s.fx.refresh || s.ticks % (if fast { 3u64 } else { 10u64 }) == 1 { spawn_bg(PORTS_SCRIPT, "${dir}/ports") }
-    if s.fx.refresh || s.ticks % (if fast { 2u64 } else { 10u64 }) == 1 { spawn_bg(MUSIC_SCRIPT, "${dir}/music") }
+    if s.fx.refresh || s.ticks % (if fast { 2u64 } else { 10u64 }) == 1 { queue_bg(MUSIC_SCRIPT, "${dir}/music") }
     if s.fx.refresh { spawn_bg(DIRS_SCRIPT, "${dir}/dirs") }
     s.dirs = parse_dirs(read_result("${dir}/dirs"))
     if s.dir.is_empty() && !s.dirs.is_empty() { s.dir = s.dirs[0].clone() }
@@ -56,6 +57,7 @@ priv fn read_az() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
 /// Reads every pipe dry, applies the lines and sends what they ask for.
 priv fn pump(mut s: Island) needs { IslandSys } {
     for i in 0..s.agents.len() {
+        let before = s.agents[i].stage
         while s.agents[i].slot >= 0 {
             let slot = s.agents[i].slot
             match agent_read(slot) {
@@ -70,6 +72,8 @@ priv fn pump(mut s: Island) needs { IslandSys } {
                 }
             }
         }
+        let cue = cue_for(before, s.agents[i].stage)
+        if cue.is_some() { s.fx.cue = cue }
     }
     while s.hub.slot >= 0 {
         let slot = s.hub.slot
@@ -132,6 +136,20 @@ priv fn run_agents(mut s: Island) needs { std.sys.Env, IslandSys } {
     if s.hub.slot >= 0 { s.fds.push(IslandSys.agent_fd(s.hub.slot)) }
 }
 
+/// Plays `cue`, rendering it the first time.
+priv fn play(cue: Cue, dir: str) needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } {
+    let path = "${dir}/${cue_file(cue)}"
+    if !(std.sys.Fs.exists(path) ?? false) {
+        try { std.sys.Fs.write(path, wav(render_cue(cue)))? } catch {
+            e => {
+                std.sys.Stdio.eprintln("dev-island: can't write ${path}: $e")
+                return
+            }
+        }
+    }
+    run_now(["/bin/sh", "-c", "afplay -v 0.6 '${path}' >/dev/null 2>&1 &"])
+}
+
 /// Performs what `update` queued in `s.fx`.
 priv fn effects(mut s: Island, dir: str) needs { std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, IslandSys } {
     s.now_ns = std.sys.Clock.now()
@@ -141,6 +159,7 @@ priv fn effects(mut s: Island, dir: str) needs { std.sys.Clock, std.sys.Process,
         s.fx.tick = false
         on_tick(mut s, dir)
     }
+    run_voice(mut s)
     run_agents(mut s)
     if !s.fx.open_url.is_empty() {
         run_now(["open", s.fx.open_url.clone()])
@@ -152,8 +171,14 @@ priv fn effects(mut s: Island, dir: str) needs { std.sys.Clock, std.sys.Process,
         spawn_bg(PORTS_SCRIPT, "${dir}/ports")
     }
     if !s.fx.music_cmd.is_empty() {
-        spawn_bg("${music_command(s.fx.music_cmd)}; sleep 0.3; ${MUSIC_SCRIPT}", "${dir}/music")
+        // Dragging sends many commands; only the last one needs a fresh report after it.
+        let report = if s.grab.is_some() { "cat '${dir}/music'" } else { "sleep 0.2; ${MUSIC_SCRIPT}" }
+        queue_bg("${music_command(s.fx.music_cmd)}; $report", "${dir}/music")
         s.fx.music_cmd = ""
+    }
+    if s.fx.cue is .Some(cue) {
+        s.fx.cue = .None
+        if !s.muted { play(cue, dir) }
     }
 }
 
@@ -185,6 +210,10 @@ priv fn upload(mut sh: ui.Window, n: u32, px: Vec<u8>, w: u64, h: u64, have: ui.
     sh.upload_image(px.view_of(), w, h)
 }
 
+priv fn draw_scene(s: Island, mut px: Vec<u8>) {
+    render_scene(mut px, s.flow, s.lean.x, s.lean.y, panel_h(s) / GRAIN)
+}
+
 pub fn run() -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, IslandSys } {
     let dir = job_dir()
     try {
@@ -197,6 +226,7 @@ pub fn run() -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Env
     }
     let s = Island {}
     if main_screen() is .Some(sc) { s.screen = sc }
+    s.voice.langs = voice_languages()
     s.fx.refresh = true
     effects(mut s, dir)
 
@@ -206,7 +236,7 @@ pub fn run() -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Env
     let placed_big = false
     // 0 refuses the keyboard, 1 takes it on a click, 2 has it.
     let focus_mode: i32 = 0
-    let hero: Vec<u8> = []
+    let scene: Vec<u8> = []
     let drop: Vec<u8> = []
     blood(mut drop, DROP_N, DROP_N, drop_blobs().view_of(), 0, 0)
     while r.next(mut s, shell, draw, { mut st, move m, mut cmds =>
@@ -216,24 +246,27 @@ pub fn run() -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Env
         if !r.is_open(Win.Island) { continue }
         if !ready {
             let ok = true
-            let hero_id = ui.ImageId.none()
+            let scene_id = ui.ImageId.none()
             let drop_id = ui.ImageId.none()
             let ink_id = ui.ImageId.none()
             let hatch_id = ui.ImageId.none()
-            blood(mut hero, HERO_W, HERO_H, hero_blobs(s.phase).view_of(), 3, 0)
+            draw_scene(s, mut scene)
             let _ = r.with_window(Win.Island) { mut sh =>
                 // A HUD, not an app you switch to: no Dock icon, no ⌘Tab entry.
                 let _ = sh.set_dock_icon_visible(false)
                 if !sh.register_hotkey(HOTKEY_ID, KEY_SPACE, ui.Mods { opt: true }) {
                     std.sys.Stdio.eprintln("dev-island: could not register ⌥Space")
                 }
+                if !sh.register_hotkey(VOICE_HOTKEY_ID, KEY_SPACE, ui.Mods { opt: true, shift: true }) {
+                    std.sys.Stdio.eprintln("dev-island: could not register ⌥⇧Space")
+                }
                 drop_id = upload(mut sh, 2u32, drop, DROP_N, DROP_N, drop_id)
                 ink_id = upload(mut sh, 4u32, bar_ink(), BAR_W, BAR_H, ink_id)
                 hatch_id = upload(mut sh, 5u32, bar_hatch(), BAR_W, BAR_H, hatch_id)
-                hero_id = upload(mut sh, 1u32, hero, HERO_W, HERO_H, hero_id)
+                scene_id = upload(mut sh, 1u32, scene, SCENE_W, SCENE_H, scene_id)
             }
             s.tex_drop = drop_id
-            s.tex_hero = hero_id
+            s.tex_scene = scene_id
             s.tex_ink = ink_id
             s.tex_hatch = hatch_id
             ok = place(s)
@@ -246,7 +279,7 @@ pub fn run() -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Env
             if s.big != placed_big {
                 if place(s) { placed_big = s.big }
             }
-            let want_focus: i32 = if !s.open { 0 } else if s.pinned { 2 } else { 1 }
+            let want_focus: i32 = if !s.open { 0 } else if s.held { 2 } else { 1 }
             if want_focus != focus_mode {
                 if IslandSys.focus(want_focus) == 1 { focus_mode = want_focus }
             }
@@ -260,10 +293,10 @@ pub fn run() -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Env
             if s.fx.anim {
                 s.fx.anim = false
                 if s.big {
-                    blood(mut hero, HERO_W, HERO_H, hero_blobs(s.phase).view_of(), 3, s.ticks)
-                    let id = s.tex_hero
-                    let _ = r.with_window(Win.Island) { mut sh => id = upload(mut sh, 1u32, hero, HERO_W, HERO_H, id) }
-                    s.tex_hero = id
+                    draw_scene(s, mut scene)
+                    let id = s.tex_scene
+                    let _ = r.with_window(Win.Island) { mut sh => id = upload(mut sh, 1u32, scene, SCENE_W, SCENE_H, id) }
+                    s.tex_scene = id
                     r.invalidate(Win.Island)
                 }
             }
