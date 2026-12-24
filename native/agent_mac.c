@@ -28,6 +28,30 @@ typedef struct {
 
 static Agent agents[MAX_AGENTS];
 
+// omp can hang when its pipes close while it is still starting, so closing them is not enough
+// once nobody is left to reap it: every way out of this process ends the agents' groups.
+static void end_all(void) {
+    for (int i = 0; i < MAX_AGENTS; i++) {
+        if (agents[i].pid > 0) kill(-agents[i].pid, SIGTERM);
+    }
+}
+
+static void on_signal(int sig) {
+    end_all(); // kill, signal and raise are async-signal-safe
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static void end_all_on_exit(void) {
+    static int armed;
+    if (armed) return;
+    armed = 1;
+    atexit(end_all);
+    signal(SIGTERM, on_signal);
+    signal(SIGINT, on_signal);
+    signal(SIGHUP, on_signal);
+}
+
 static Agent *agent_at(int32_t slot) {
     if (slot < 0 || slot >= MAX_AGENTS || agents[slot].pid == 0) return NULL;
     return &agents[slot];
@@ -92,6 +116,7 @@ int32_t island_agent_open(const uint8_t *cmd, size_t cmd_n, const uint8_t *cwd, 
     fcntl(in[1], F_SETNOSIGPIPE, 1);
     fcntl(in[1], F_SETFD, FD_CLOEXEC);
     fcntl(out[0], F_SETFD, FD_CLOEXEC);
+    end_all_on_exit();
     agents[slot] = (Agent){.pid = pid, .in = in[1], .out = out[0]};
     return slot;
 }
@@ -164,12 +189,13 @@ int32_t island_agent_send(int32_t slot, const uint8_t *s, size_t n) {
     return 1;
 }
 
-// Closes the pipes, which asks the child to save and exit, and reaps it in the background,
-// killing its process group if it is still there after five seconds.
+// Asks the child's group to exit and reaps it in the background, killing the group if it is still
+// there after five seconds.
 void island_agent_close(int32_t slot) {
     Agent *a = agent_at(slot);
     if (!a) return;
     pid_t pid = a->pid;
+    kill(-pid, SIGTERM);
     close(a->in);
     close(a->out);
     free(a->buf);

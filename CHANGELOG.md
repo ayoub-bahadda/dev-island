@@ -20,6 +20,7 @@ All notable changes are listed here. The format follows
 
 ### Fixed
 - Volume and seek bars can be dragged, and no longer jump back after a change.
+- Quitting the island no longer leaves omp processes behind.
 
 ## [0.3.0] - 2026-12-24
 
