@@ -30,7 +30,10 @@ pub fn render_drop() -> Vec<f32> {
 }
 
 /// `samples` as a mono 16-bit WAV file.
-pub fn wav(samples: Vec<f32>) -> Vec<u8> {
+pub fn wav(samples: Vec<f32>) -> Vec<u8> { wav_of(samples, 1) }
+
+/// Interleaved `samples` of `channels` channels as a 16-bit WAV file.
+pub fn wav_of(samples: Vec<f32>, channels: u64) -> Vec<u8> {
     let b = std.bytes.Bytes.with_capacity(44 + samples.len() * 2)
     let data = (samples.len() * 2).to_u32()
     b.push_str("RIFF")
@@ -38,10 +41,10 @@ pub fn wav(samples: Vec<f32>) -> Vec<u8> {
     b.push_str("WAVEfmt ")
     b.push_u32_le(16u32)
     b.push_u16_le(1u16)
-    b.push_u16_le(1u16)
+    b.push_u16_le(channels.to_u16())
     b.push_u32_le(RATE.to_u32())
-    b.push_u32_le((RATE * 2).to_u32())
-    b.push_u16_le(2u16)
+    b.push_u32_le((RATE * channels * 2).to_u32())
+    b.push_u16_le((channels * 2).to_u16())
     b.push_u16_le(16u16)
     b.push_str("data")
     b.push_u32_le(data)

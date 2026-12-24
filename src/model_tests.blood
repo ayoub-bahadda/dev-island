@@ -176,7 +176,7 @@ test "one clean drop, only for news, in a valid file" {
 
 test "the scene fills its texture, with blood in view and nothing below the panel" {
     let px: Vec<u8> = []
-    render_scene(mut px, 3.0, 0.4, -0.2, 60.0)
+    render_scene(mut px, panel_shot(60.0), 3.0, 0.4, -0.2)
     assert px.len() == SCENE_W * SCENE_H * 4
     let red: u64 = 0
     let below: u64 = 0

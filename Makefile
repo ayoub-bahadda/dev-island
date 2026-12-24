@@ -8,7 +8,7 @@ APP        := $(BUILD)/Dev Island.app
 BIN        := $(APP)/Contents/MacOS/dev-island
 PREFIX     ?= $(HOME)/Applications
 
-.PHONY: all check lint test build app install uninstall run screenshots dist clean
+.PHONY: all check lint test build app install uninstall run screenshots film dist clean
 
 all: check test app
 
@@ -48,6 +48,10 @@ run: build
 # Regenerates the README images from a fixed demo state (no real pids or tracks).
 screenshots: build
 	$(BUILD)/dev-island --docs docs
+
+# Renders the release film (1080p60) with the app itself.
+film: build
+	film/make.sh
 
 dist: app
 	cd $(BUILD) && ditto -c -k --keepParent "Dev Island.app" "dev-island-$(VERSION)-macos-arm64.zip"

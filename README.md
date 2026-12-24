@@ -168,6 +168,7 @@ make lint
 make test         # parsers, geometry, update rules, texture
 make run          # build and run from the terminal
 make screenshots  # re-render docs/ from a fixed demo state
+make film         # render the release film (1080p60) with the app itself
 make dist         # zipped .app in build/
 ```
 
@@ -185,8 +186,10 @@ dev-island/
 │   ├── texture.blood      dither, halftone covers, stippled bars
 │   ├── sys.blood          native calls and background probes
 │   ├── main.blood         run loop and effects
-│   └── docs.blood         renders the README images from demo data
+│   ├── docs.blood         renders the README images from demo data
+│   └── film.blood         the release film, with score.blood as its soundtrack
 ├── native/                agent pipes · speech · Mach counters · panel placement and focus
+├── film/                  puts the rendered frames and sound into a video
 ├── packaging/Info.plist   app bundle metadata
 └── docs/                  images used here
 ```

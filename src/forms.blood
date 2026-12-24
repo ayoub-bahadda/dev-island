@@ -287,6 +287,15 @@ pub fn text_dialog(id: str, title: str, preset: str) -> Dialog {
     Dialog { id: id.clone(), answer: .Value, fields: [Field { name: "value", kind: .Text, question: title.clone(), text: preset.clone() }] }
 }
 
+/// The shell command an approval is about, without omp's words around it.
+pub fn command_in(d: Dialog) -> Option<str> {
+    if !d.approval { return .None }
+    let q = d.fields[0].question
+    let at = q.find("Command: ") ?? std.u64.MAX
+    if at == std.u64.MAX { return .None }
+    .Some(q[at + 9..q.len()].clone())
+}
+
 /// Turns choice `i` on (or flips it, when several may be on).
 pub fn pick(mut f: Field, i: u64) {
     if i >= f.choices.len() { return }

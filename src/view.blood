@@ -161,11 +161,11 @@ priv fn notice(s: Island, mut v: ui.View<Msg>) {
     v.row("notice", ui.Box { h: .Fixed { pt: NOTICE_H }, align: .Center, gap: 9.0, pad: ui.Insets { left: 16.0, right: 14.0, top: 0.0, bottom: 5.0 }, style: v.style(ui.Style { fade_enter: true }) }) { mut v =>
         v.on_click(Msg.Open)
         let say = match a.stage {
-            .Asking => if a.ask is .Some(d) { html_text(d.fields[d.at].question) } else { a.task.clone() }
+            .Asking => if a.ask is .Some(d) { command_in(d) ?? html_text(d.fields[d.at].question) } else { a.task.clone() }
             .Failed => a.error.clone()
             _ => plain_start(last_reply(a), 60)
         }
-        if a.stage == .Asking { stamp("st", "ASKS", mut v) } else if a.stage == .Failed { stamp("st", "FAILED", mut v) } else { reticle("r", a.stage, 0.0, mut v) }
+        if a.stage == .Asking { stamp("st", if a.ask is .Some(d) { if command_in(d).is_some() { "RUN THIS?" } else { "ASKS" } } else { "ASKS" }, mut v) } else if a.stage == .Failed { stamp("st", "FAILED", mut v) } else { reticle("r", a.stage, 0.0, mut v) }
         v.text("say", clip(if say.is_empty() { a.task } else { say }, 44), mono(11.5, WHITE, mut v))
     }
 }
@@ -213,7 +213,8 @@ priv fn tab(label: str, on: bool, page: Page, mut v: ui.View<Msg>) {
 priv fn panel(s: Island, reveal: f32, mut v: ui.View<Msg>) {
     let inner = open_w(s.screen) - 32.0
     let agents = s.page != .Music && s.page != .System && s.page != .Accounts
-    v.col("panel", ui.Box { h: .Fill, gap: 9.0, pad: ui.Insets { left: 16.0, right: 16.0, top: 4.0, bottom: 9.0 }, style: v.style(ui.Style { opacity: reveal }) }) { mut v =>
+    // Laid out at full width from the start, so opening uncovers it instead of re-wrapping it.
+    v.col("panel", ui.Box { w: .Fixed { pt: open_w(s.screen) }, h: .Fill, gap: 9.0, pad: ui.Insets { left: 16.0, right: 16.0, top: 4.0, bottom: 9.0 }, style: v.style(ui.Style { opacity: reveal }) }) { mut v =>
         v.row("tabs", ui.Box { h: .Fixed { pt: 22.0 }, align: .Start, gap: 16.0 }) { mut v =>
             tab(if s.agents.is_empty() { "AGENTS" } else { "AGENTS [${s.agents.len()}]" }, agents, .Agents, mut v)
             tab("MUSIC", s.page == .Music, .Music, mut v)
@@ -450,13 +451,12 @@ priv fn reply_text(text: str, w: f32, mut v: ui.View<Msg>) {
 priv fn question_view(s: Island, d: Dialog, mut v: ui.View<Msg>) {
     let f = d.fields[d.at]
     v.scroll("q", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
-        stamp("kind", if d.approval { if f.question.contains("Command: ") { "RUN THIS?" } else { "ALLOW THIS?" } } else if d.fields.len() > 1 { "QUESTION ${d.at + 1}/${d.fields.len()}" } else { "QUESTION" }, mut v)
+        stamp("kind", if d.approval { if command_in(d).is_some() { "RUN THIS?" } else { "ALLOW THIS?" } } else if d.fields.len() > 1 { "QUESTION ${d.at + 1}/${d.fields.len()}" } else { "QUESTION" }, mut v)
         if d.at == 0 && !d.intro.is_empty() && d.intro != f.question { v.text_box("intro", d.intro, .Fill, .Hug, mono(11.0, SOFT, mut v)) }
-        let cut = f.question.find("Command: ") ?? std.u64.MAX
-        if d.approval && cut != std.u64.MAX {
+        if command_in(d) is .Some(cmd) {
             // What will run, set apart from the words around it.
             v.row("cmd", ui.Box { style: v.style(ui.Style { bg: .Some(c(BOX, 0.95)), pad: ui.Insets.xy(9.0, 6.0) }) }) { mut v =>
-                v.text_box("t", f.question[cut + 9..f.question.len()], .Fill, .Hug, mono(11.5, WHITE, mut v))
+                v.text_box("t", cmd, .Fill, .Hug, mono(11.5, WHITE, mut v))
             }
         } else {
             v.text_box("ask", f.question, .Fill, .Hug, mono(12.0, WHITE, mut v))

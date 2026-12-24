@@ -29,6 +29,7 @@ All notable changes are listed here. The format follows
 - An answer given in several parts showed only its last part.
 - The island stayed in the wrong place when a display was connected or closed.
 - Agents left running by a crash are ended at the next start.
+- Text no longer re-wraps for a moment while the panel opens.
 
 ## [0.4.0] - 2026-12-24
 

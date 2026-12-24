@@ -79,7 +79,7 @@ pub fn demo_island(shot: Shot) -> Island {
 }
 
 /// Stand-in cover art: a lit sphere with craters, like the moon on blood-lang.org.
-priv fn demo_cover() -> Vec<u8> {
+pub fn demo_cover() -> Vec<u8> {
     let px: Vec<u8> = []
     let mid = ART_N.to_f32() * 0.5
     let r = mid * 0.78
@@ -205,7 +205,7 @@ pub fn run_docs(dir: str) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
     let bg_px: Vec<u8> = []
     blood(mut bg_px, BG_W, BG_H, banner_blobs().view_of(), 0, 0)
     let scene_px: Vec<u8> = []
-    render_scene(mut scene_px, d.island.flow, 0.0, 0.0, panel_h(d.island) / GRAIN)
+    render_scene(mut scene_px, panel_shot(panel_h(d.island) / GRAIN), d.island.flow, 0.0, 0.0)
     let drop_px: Vec<u8> = []
     blood(mut drop_px, DROP_N, DROP_N, drop_blobs().view_of(), 0, 0)
     let uploaded = false
@@ -262,7 +262,7 @@ pub fn run_docs(dir: str) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
         next.tex_hatch = d.island.tex_hatch
         d.island = move next
         // Each page is a different height, and the blood sits in the middle of it.
-        render_scene(mut scene_px, d.island.flow, 0.0, 0.0, panel_h(d.island) / GRAIN)
+        render_scene(mut scene_px, panel_shot(panel_h(d.island) / GRAIN), d.island.flow, 0.0, 0.0)
         let _ = r.with_window(Win.Island) { mut sh => d.island.tex_scene = sh.upload_image(scene_px.view_of(), SCENE_W, SCENE_H) }
         turns = 0
     }

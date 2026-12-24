@@ -53,6 +53,7 @@ test "errors and a dead process are told apart" {
 test "an approval is answered by one click, with the option's exact text" {
     let s = asking(r#"{"type":"extension_ui_request","id":"u1","method":"select","title":"Allow tool: bash\nCommand: ls","options":["Approve","Approve bash for this session","Deny"],"approval":true}"#)
     assert s.agents[0].stage == .Asking
+    if s.agents[0].ask is .Some(d) { assert command_in(d) == .Some("ls") }
     press(mut s, Msg.Pick(2))
     assert s.fx.send.len() == 1 && s.fx.send[0].agent == 1
     assert s.fx.send[0].line == "{\"type\":\"extension_ui_response\",\"id\":\"u1\",\"value\":\"Deny\"}\n"

@@ -1,0 +1,153 @@
+/// The film's soundtrack: a heartbeat, a slow choir of sines and the island's own drop, placed on
+/// the script's cues. Stereo, synthesised sample by sample.
+namespace dev_island
+
+priv const TURN: f32 = 6.2831855
+
+/// One beat at 72 to the minute, a resting heart.
+priv const BEAT: f32 = 0.8333333
+
+priv fn mix_at(mut l: Vec<f32>, mut r: Vec<f32>, i: u64, v: f32, pan: f32) {
+    if i >= l.len() { return }
+    l[i] = l[i] + v * (1.0 - pan)
+    r[i] = r[i] + v * pan
+}
+
+/// A low thump falling from `hi` to `lo` Hz.
+priv fn thump(mut l: Vec<f32>, mut r: Vec<f32>, at: f32, hi: f32, lo: f32, gain: f32) {
+    let start = (at * RATE.to_f32()).to_u64()
+    let phase: f32 = 0.0
+    for i in 0..RATE * 34 / 100 {
+        let t = i.to_f32() / RATE.to_f32()
+        phase += TURN * (lo + (hi - lo) * std.f32.exp(-t * 26.0)) / RATE.to_f32()
+        if phase > TURN { phase -= TURN }
+        mix_at(mut l, mut r, start + i, std.f32.sin(phase) * std.f32.min(t / 0.004, 1.0) * std.f32.exp(-t * 13.0) * gain, 0.5)
+    }
+}
+
+/// A soft bell.
+priv fn pluck(mut l: Vec<f32>, mut r: Vec<f32>, at: f32, hz: f32, gain: f32, pan: f32) {
+    let start = (at * RATE.to_f32()).to_u64()
+    let a: f32 = 0.0
+    let b: f32 = 0.0
+    for i in 0..RATE * 13 / 10 {
+        let t = i.to_f32() / RATE.to_f32()
+        a += TURN * hz / RATE.to_f32()
+        b += TURN * hz * 2.0 / RATE.to_f32()
+        if a > TURN { a -= TURN }
+        if b > TURN { b -= TURN }
+        let v = std.f32.sin(a) * std.f32.exp(-t * 4.2) + 0.30 * std.f32.sin(b) * std.f32.exp(-t * 9.0)
+        mix_at(mut l, mut r, start + i, v * std.f32.min(t / 0.006, 1.0) * gain, pan)
+    }
+}
+
+/// A held note that swells in and out over `len` seconds, two sines a hair apart per side.
+priv fn swell(mut l: Vec<f32>, mut r: Vec<f32>, at: f32, len: f32, hz: f32, gain: f32) {
+    let start = (at * RATE.to_f32()).to_u64()
+    let n = (len * RATE.to_f32()).to_u64()
+    let p: [f32; 4] = [0.0, 1.0, 2.0, 3.0]
+    let f: [f32; 4] = [hz * 0.9985, hz * 1.0015, hz * 2.003, hz * 1.997]
+    for i in 0..n {
+        let u = i.to_f32() / n.to_f32()
+        let env = std.f32.sin(u * 3.1415927)
+        for k in 0..4u64 {
+            p[k] = p[k] + TURN * f[k] / RATE.to_f32()
+            if p[k] > TURN { p[k] = p[k] - TURN }
+        }
+        mix_at(mut l, mut r, start + i, (std.f32.sin(p[0]) + 0.22 * std.f32.sin(p[2])) * env * gain, 0.18)
+        mix_at(mut l, mut r, start + i, (std.f32.sin(p[1]) + 0.22 * std.f32.sin(p[3])) * env * gain, 0.82)
+    }
+}
+
+/// The whole track, left and right.
+pub fn render_score() -> (Vec<f32>, Vec<f32>) {
+    let n = (FILM_SECS * RATE.to_f32()).to_u64()
+    let l = Vec.filled<f32>(n, 0.0)
+    let r = Vec.filled<f32>(n, 0.0)
+
+    // The heart: alone at first, under everything after, slower to leave.
+    let beats = (FILM_SECS / BEAT).to_u64()
+    for b in 0..beats {
+        let at = b.to_f32() * BEAT + 0.35
+        if at > 41.0 { break }
+        // It misses a beat as the blood goes into the notch.
+        if at > 3.9 && at < 5.3 { continue }
+        let loud: f32 = if at < 3.9 { 0.80 } else if at < 36.4 { 0.46 } else { 0.72 }
+        thump(mut l, mut r, at, 92.0, 46.0, loud)
+        thump(mut l, mut r, at + 0.25, 78.0, 41.0, loud * 0.62)
+    }
+
+    // D minor, B flat, F, C: one chord every six beats.
+    let chords: [[f32; 3]; 4] = [[146.83, 220.0, 349.23], [116.54, 233.08, 349.23], [174.61, 261.63, 349.23], [130.81, 196.0, 329.63]]
+    let span = BEAT * 6.0
+    for c in 0..8u64 {
+        let at = 5.0 + c.to_f32() * span - 0.8
+        if at > 36.0 { break }
+        for k in 0..3u64 { swell(mut l, mut r, at, span + 1.8, chords[c % 4][k], 0.055) }
+    }
+    for k in 0..3u64 { swell(mut l, mut r, 0.0, 4.6, [73.42f32, 110.0, 146.83][k], 0.05) }
+    // The end opens into D major.
+    for k in 0..5u64 { swell(mut l, mut r, 36.6, 6.4, [73.42f32, 146.83, 220.0, 293.66, 369.99][k], 0.065) }
+
+    // Bells while the agents work, on the off-beats.
+    let tune: [f32; 8] = [587.33, 698.46, 880.0, 698.46, 1046.5, 880.0, 698.46, 587.33]
+    let i: u64 = 0
+    while i < 66 {
+        let at = 7.02 + i.to_f32() * BEAT * 0.5
+        if at > 36.0 { break }
+        let quiet = (at > 18.2 && at < 20.0) || (at > 24.8 && at < 26.6)
+        if !quiet && i % 4 != 3 { pluck(mut l, mut r, at, tune[(i * 3 + i / 8) % 8], 0.050, if i % 2 == 0 { 0.28 } else { 0.72 }) }
+        i += 1
+    }
+    for k in 0..4u64 { pluck(mut l, mut r, FILM_TITLE + k.to_f32() * 0.14, [587.33f32, 739.99, 880.0, 1174.66][k], 0.10, 0.35 + 0.1 * k.to_f32()) }
+
+    // A room: each side hears the other late.
+    let gap = RATE * 29 / 100
+    for i in gap..n {
+        let a = l[i - gap]
+        let b = r[i - gap]
+        l[i] = l[i] + b * 0.30
+        r[i] = r[i] + a * 0.30
+    }
+
+    // The real sounds, dry and on top: the drop, and the key.
+    let drop = render_drop()
+    for d in FILM_DROPS {
+        let start = (d * RATE.to_f32()).to_u64()
+        for i in 0..drop.len() { mix_at(mut l, mut r, start + i, drop[i] * 1.05, 0.5) }
+    }
+    for k in [6.95f32, FILM_KEY] { thump(mut l, mut r, k, 420.0, 160.0, 0.22) }
+
+    // Soft ceiling, then the fades.
+    for i in 0..n {
+        let t = i.to_f32() / RATE.to_f32()
+        let fade = std.f32.min(t / 0.6, 1.0) * std.f32.clamp((FILM_SECS - t) / 1.4, 0.0, 1.0)
+        l[i] = l[i] / (1.0 + std.f32.abs(l[i]) * 1.1) * fade
+        r[i] = r[i] / (1.0 + std.f32.abs(r[i]) * 1.1) * fade
+    }
+    // As loud as it goes without clipping.
+    let peak: f32 = 0.001
+    for i in 0..n { peak = std.f32.max(peak, std.f32.max(std.f32.abs(l[i]), std.f32.abs(r[i]))) }
+    for i in 0..n {
+        l[i] = l[i] / peak * 0.89
+        r[i] = r[i] / peak * 0.89
+    }
+    (l, r)
+}
+
+/// Writes the track to `path`.
+pub fn run_score(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let (l, r) = render_score()
+    let both: Vec<f32> = Vec.with_capacity<f32>(l.len() * 2)
+    for i in 0..l.len() {
+        both.push(l[i])
+        both.push(r[i])
+    }
+    try { std.sys.Fs.write(path, wav_of(both, 2))? } catch {
+        e => {
+            std.sys.Stdio.eprintln("dev-island: can't write ${path}: $e")
+            return 1u8
+        }
+    }
+    0u8
+}

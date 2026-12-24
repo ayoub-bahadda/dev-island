@@ -19,11 +19,33 @@ priv fn unit(a: V3) -> V3 {
     V3 { x: a.x * n, y: a.y * n, z: a.z * n }
 }
 
-/// Centre and radius, in texels.
+/// Where the blood sits in a picture of `w` x `h` texels: its centre, its size, and the rows below
+/// which nothing is drawn.
+@derive(Copy) pub struct Shot3 {
+    w: u64
+    h: u64
+    cx: f32
+    cy: f32
+    /// 1.0 is the size behind a full panel.
+    size: f32
+    rows: u64
+}
+
+/// The shot behind a panel `tall` texels high.
+pub fn panel_shot(tall: f32) -> Shot3 {
+    Shot3 {
+        w: SCENE_W, h: SCENE_H, cx: SCENE_W.to_f32() * 0.62, cy: tall * 0.52
+        size: std.f32.min(tall * 0.27, SPREAD) / SPREAD, rows: std.num.min<u64>(tall.to_u64() + 1, SCENE_H)
+    }
+}
+
+/// Centre and radius, in texels at size 1.
 @derive(Copy) priv struct Drop { x: f32, y: f32, z: f32, r: f32 }
 
 /// How far apart surfaces start to melt together.
 priv const MELT: f32 = 36.0
+/// How far the drops wander at size 1.
+priv const SPREAD: f32 = 48.0
 
 /// Distance to the surface: a smooth union of the drops.
 priv fn dist(ds: [Drop], x: f32, y: f32, z: f32) -> f32 {
@@ -40,11 +62,11 @@ priv fn dist(ds: [Drop], x: f32, y: f32, z: f32) -> f32 {
 }
 
 /// The drops at `t`, orbiting in depth around a centre that leans toward the pointer
-/// (`px`, `py` in -1..=1). `tall` is the visible height in texels.
-priv fn drops(t: f32, px: f32, py: f32, tall: f32) -> Vec<Drop> {
-    let cx = SCENE_W.to_f32() * 0.62 + px * 24.0
-    let cy = tall * 0.52 + py * 12.0
-    let spread = std.f32.min(tall * 0.27, 48.0)
+/// (`px`, `py` in -1..=1).
+priv fn drops(t: f32, px: f32, py: f32) -> Vec<Drop> {
+    let cx = px * 24.0
+    let cy = py * 12.0
+    let spread = SPREAD
     let out: Vec<Drop> = []
     out.push(Drop { x: cx, y: cy, z: 0.0, r: spread * 0.60 + 2.0 * std.f32.sin(t * 1.7) })
     for i in 1..DROPS {
@@ -64,20 +86,20 @@ priv fn drops(t: f32, px: f32, py: f32, tall: f32) -> Vec<Drop> {
 
 priv const LIGHT: V3 = V3 { x: -0.46, y: -0.62, z: 0.63 }
 
-/// Writes `SCENE_W` x `SCENE_H` RGBA texels into `px` (cleared first).
-pub fn render_scene(mut px: Vec<u8>, t: f32, lean_x: f32, lean_y: f32, tall: f32) {
+/// Writes the `shot.w` x `shot.h` RGBA texels of `shot` into `px` (cleared first).
+pub fn render_scene(mut px: Vec<u8>, shot: Shot3, t: f32, lean_x: f32, lean_y: f32) {
     px.clear()
-    let owned = drops(t, lean_x, lean_y, tall)
+    let owned = drops(t, lean_x, lean_y)
     let ds = owned.view_of()
-    let rows = std.num.min<u64>(tall.to_u64() + 1, SCENE_H)
-    for y in 0..SCENE_H {
-        let fy = y.to_f32()
-        for x in 0..SCENE_W {
-            if y >= rows {
+    let k = 1.0 / std.f32.max(shot.size, 0.01)
+    for y in 0..shot.h {
+        let fy = (y.to_f32() - shot.cy) * k
+        for x in 0..shot.w {
+            if y >= shot.rows {
                 texel(mut px, 0x000000u32)
                 continue
             }
-            let fx = x.to_f32()
+            let fx = (x.to_f32() - shot.cx) * k
             let th = BAYER[(y % 4) * 4 + x % 4]
             // Rays run straight into the screen, so a disc test rules most of them out.
             let near = for s in ds {
@@ -101,8 +123,8 @@ pub fn render_scene(mut px: Vec<u8>, t: f32, lean_x: f32, lean_y: f32, tall: f32
             }
             if !hit {
                 // Stars slide against the lean, so they sit behind the blood.
-                let sx = (fx - lean_x * 7.0 + 400.0).to_u64()
-                let sy = (fy - lean_y * 4.0 + 400.0).to_u64()
+                let sx = (x.to_f32() - lean_x * 7.0 + 400.0).to_u64()
+                let sy = (y.to_f32() - lean_y * 4.0 + 400.0).to_u64()
                 let star = hash(sx, sy) < 1 && hash(sy, sx) < 110
                 let v: f32 = if star { 60.0 + (hash(sy, sx) % 110).to_f32() } else { 0.0 }
                 shade_out(mut px, v, v, v, th)
