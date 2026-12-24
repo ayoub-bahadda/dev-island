@@ -4,16 +4,18 @@
 /// the frames at those seconds instead. `film/make.sh` turns both into a video. Demo data only.
 namespace dev_island
 
-pub const FILM_SECS: f32 = 43.0
+pub const FILM_SECS: f32 = 35.0
 priv const FPS: u64 = 60
 priv const STAGE_W: f32 = 960.0
 priv const STAGE_H: f32 = 540.0
 priv const POOL_W: u64 = 640
 priv const POOL_H: u64 = 360
 
-/// When the script's sounds land; the score plays them.
-pub const FILM_DROPS: [f32; 3] = [4.6, 18.6, 25.2]
-pub const FILM_KEY: f32 = 22.6
+/// When agents have news, on the beat; the score plays the app's drop there.
+pub const FILM_DROPS: [f32; 3] = [16.0, 20.0, 28.0]
+/// The key that approves the command, and the end card.
+priv const KEY_AT: f32 = 18.0
+pub const FILM_TITLE: f32 = 30.0
 
 struct Film {
     t: f32 = 0.0
@@ -21,12 +23,11 @@ struct Film {
     pool: ui.ImageId = ui.ImageId.none()
 }
 
-/// How far the camera is in. It always looks at the top middle, where the notch is.
-/// Every hit in the score kicks it forward.
+/// How far the camera is in. It always looks at the top middle, where the notch is, and steps back
+/// once to show the desk.
 priv fn zoom(t: f32) -> f32 {
-    let kick: f32 = 0.0
-    for h in FILM_HITS { if t >= h[0] { kick += 0.055 * h[1] * std.f32.exp(-(t - h[0]) * 7.5) } }
-    1.0 + kick + 0.45 * ramp(t, 5.3, 6.9) - 0.33 * ramp(t, 13.3, 14.4) + 0.33 * ramp(t, 18.3, 19.6) - 0.45 * ramp(t, 36.0, 36.9)
+    if t >= FILM_TITLE { return 1.0 }
+    1.55 - 0.55 * ramp(t, 10.9, 12.1) + 0.55 * ramp(t, 15.3, 16.5)
 }
 
 /// 0 before `a`, 1 after `b`, smooth between.
@@ -44,62 +45,96 @@ priv fn typed(s: str, t: f32, from: f32, rate: f32) -> str {
     s[0..byte_at(s, ((t - from) * rate).to_u64())].clone()
 }
 
-priv const ASKED: str = "find out why checkout got slower this week"
-priv const ANSWER: str = "Found it. The orders query lost its index in **Tuesday's migration**.\n\n- `checkout` p95 went from 180 ms to 2.4 s\n- one line brings it back:\n\n```sql\ncreate index on orders (cart_id);\n```\nTests pass with it. Want a pull request?"
+/// What is said, when the words start, and when each job is sent off.
+priv const FIRST: str = "why did checkout get slower this week?"
+priv const SECOND: str = "write the release notes"
+priv const THIRD: str = "and bump node, everywhere"
+priv const REPLY: str = "nice. open a pull request"
+priv const ANSWER: str = "Tuesday's migration dropped an index, so every cart lookup scans the **whole orders table**.\n\n- `checkout` p95: 180 ms before, 2.4 s now\n- one line puts it back:\n\n```sql\ncreate index on orders (cart_id);\n```\nTests pass with it."
+priv const SHIPPED: str = "Pull request 214 is up. CI is green."
 
 // ---------- the script ----------
 
-priv fn during(t: f32, a: f32, b: f32) -> bool { t >= a && t < b }
+priv fn listen(mut s: Island, words: str, t: f32, from: f32, secs: f32) {
+    s.voice.stage = .Listening
+    s.voice.text = typed(words, t, from + 0.12, words.len().to_f32() / secs)
+    for i in 0..40u64 {
+        let then = t - (39 - i).to_f32() * 0.05
+        let talk = ramp(then, from, from + 0.1) * (1.0 - ramp(then, from + secs - 0.05, from + secs + 0.12))
+        let u = then * 11.0
+        s.voice.levels.push(0.04 + talk * (0.18 + 0.72 * std.f32.abs(std.f32.sin(u * 1.3) * std.f32.sin(u * 0.41 + 1.0))))
+    }
+}
 
 /// The island at second `t`.
 priv fn act(t: f32) -> Island {
     let s = demo_island(.Closed)
     s.agents.clear()
     s.phase = t
-    s.ticks = (t * 1.0).to_u64()
+    s.ticks = (t * 2.0).to_u64()
     s.clock = "16:42"
     s.home = "/Users/you"
-    s.dir = "/Users/you/code/shop-web"
-    s.cpu = 0.18 + 0.06 * std.f32.sin(t * 0.7)
-    s.flow = 10.0 + t * 0.9
-    s.music.pos_s = 141 + t.to_u64()
-    s.open = during(t, 7.0, 13.4) || during(t, 20.4, 23.7) || during(t, 27.0, 36.3)
+    s.dir = "/Users/you/code/shop"
+    s.cpu = 0.18
+    s.flow = 10.0 + t * 0.8
+    s.music.ok = false
+    s.open = during(t, 1.5, 5.6) || during(t, 6.0, 8.4) || during(t, 8.75, 10.9) || during(t, 17.0, 18.45) || during(t, 21.25, 26.9)
     s.big = s.open
-    let main = Agent { id: 1, slot: 0, task: ASKED.clone(), dir: s.dir.clone(), stage: .Working, session: "x", secs: std.f32.max(t - 11.9, 0.0).to_u64(), doing: "bash git log --since=monday -- checkout" }
 
-    if t >= 7.6 && t < 11.9 {
-        s.voice.stage = .Listening
-        s.voice.text = typed(ASKED, t, 8.35, 20.5)
-        for i in 0..40u64 {
-            let u = t * 9.0 - (40 - i).to_f32() * 0.55
-            let talk = ramp(t - (40 - i).to_f32() * 0.05, 8.3, 8.45) * (1.0 - ramp(t - (40 - i).to_f32() * 0.05, 10.4, 10.6))
-            s.voice.levels.push(0.04 + talk * (0.15 + 0.75 * std.f32.abs(std.f32.sin(u * 1.3) * std.f32.sin(u * 0.41 + 1.0))))
+    let one = Agent { id: 1, slot: 0, task: FIRST.clone(), dir: s.dir.clone(), stage: .Working, session: "x", secs: std.f32.max(t - 4.5, 0.0).to_u64(), doing: "bash git log --since=monday -- checkout" }
+    let two = Agent { id: 2, slot: 1, task: SECOND.clone(), dir: s.dir.clone(), stage: .Working, session: "y", secs: std.f32.max(t - 7.9, 0.0).to_u64(), doing: "bash git log v2.3.0..HEAD" }
+    let three = Agent { id: 3, slot: 2, task: THIRD.clone(), dir: s.dir.clone(), stage: .Working, session: "z", secs: std.f32.max(t - 10.4, 0.0).to_u64(), doing: "grep \"node\": package.json" }
+
+    if during(t, 1.8, 4.5) { listen(mut s, FIRST, t, 2.0, 1.9) }
+    if during(t, 6.2, 7.9) { listen(mut s, SECOND, t, 6.4, 1.15) }
+    if during(t, 8.95, 10.4) { listen(mut s, THIRD, t, 9.0, 1.2) }
+    if t >= 4.5 {
+        s.agents.push(one)
+        s.sel = 1
+        if t < 6.0 { s.page = .Agent }
+    }
+    if t >= 7.9 {
+        s.agents.push(two)
+        if t < 8.75 {
+            s.sel = 2
+            s.page = .Agent
         }
     }
-    if t >= 11.9 {
-        s.page = .Agent
-        s.sel = 1
-        s.agents.push(main)
-        if t < 12.5 { s.agents[0].doing = "thinking" }
+    if t >= 10.4 {
+        s.agents.push(three)
+        if t < 12.0 {
+            s.sel = 3
+            s.page = .Agent
+        }
     }
-    // Two more, started off screen, while you work.
-    if t >= 15.0 { s.agents.push(Agent { id: 2, slot: 1, task: "write the release notes", dir: "/Users/you/code/docs", stage: .Working }) }
-    if t >= 16.4 { s.agents.push(Agent { id: 3, slot: 2, task: "bump the node version", dir: "/Users/you/code/shop-api", stage: .Working }) }
-    if during(t, FILM_DROPS[1], FILM_KEY + 0.25) {
+    if t < 12.0 { return s }
+
+    s.page = .Agent
+    s.sel = 1
+    s.agents[0].doing = "bash npm run profile -- checkout"
+    if during(t, FILM_DROPS[0], KEY_AT + 0.15) {
         s.agents[0].stage = .Asking
         s.agents[0].ask = .Some(choice_dialog("q", "Allow tool: bash\nCommand: npm run profile -- checkout", ["Approve", "Approve bash for this session", "Deny"], .Value, true))
-        if t < 20.4 { s.notice = 1 }
+        if t < 17.0 { s.notice = 1 }
     }
-    if during(t, FILM_KEY + 0.25, FILM_DROPS[2]) { s.agents[0].doing = "bash npm run profile -- checkout" }
-    if t >= FILM_DROPS[2] {
+    if t >= FILM_DROPS[1] {
         s.agents[0].stage = .Done
-        s.agents[0].seen = t >= 27.0
-        s.agents[0].turns = [Turn { you: ASKED.clone(), reply: ANSWER.clone() }]
-        if t < 27.0 { s.notice = 1 }
+        s.agents[0].seen = t >= 21.25
+        s.agents[0].turns = [Turn { you: FIRST.clone(), reply: ANSWER.clone() }]
+        if t < 21.25 { s.notice = 1 }
     }
-    if during(t, 32.0, 34.2) { s.page = .Accounts }
-    if t >= 34.2 { s.page = .Music }
-    if t >= 36.3 { s.agents.clear() }
+    if during(t, 24.0, 26.0) { listen(mut s, REPLY, t, 24.2, 1.45) }
+    if t >= 26.0 {
+        s.agents[0].turns.push(Turn { you: REPLY.clone(), reply: if t >= FILM_DROPS[2] { SHIPPED.clone() } else { "" } })
+        if t < FILM_DROPS[2] {
+            s.agents[0].stage = .Working
+            s.agents[0].secs = (t - 26.0).to_u64()
+            s.agents[0].doing = "bash gh pr create --fill"
+        } else {
+            s.agents[0].seen = false
+            s.notice = 1
+        }
+    }
     s
 }
 
@@ -109,165 +144,113 @@ priv fn ink(size: f32, rgb: u32, a: f32, mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style { color: .Some(ui.Color.from_rgb(rgb, a)), font: ui.Font { size_pt: size, face: ui.FACE_MONO } })
 }
 
-/// A line in the site's voice: words in capitals become black-on-red stamps.
-priv fn words(key: str, text: str, size: f32, a: f32, mut v: ui.View<Msg>) {
-    v.row(key, ui.Box { w: .Hug, align: .Center, gap: size * 0.42, style: v.style(ui.Style { opacity: a }) }) { mut v =>
-        let all = text.split(" ")
-        let i: u64 = 0
-        while i < all.len() {
-            let from = i
-            let hot = is_stamp(all[i])
-            while i < all.len() && is_stamp(all[i]) == hot { i += 1 }
-            let run = std.text.join(all.slice(from, i), " ")
-            if hot {
-                v.row("s${from}", ui.Box { w: .Hug, align: .Center, pad: ui.Insets.xy(size * 0.28, size * 0.06), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xdc1f3au32, 1.0)) }) }) { mut v =>
-                    v.text("t", run, v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x0a0a0au32, 1.0)), font: ui.Font { size_pt: size * 0.92, face: ui.FACE_BOLD } }))
-                }
-            } else {
-                v.text("w${from}", run, ink(size, 0xf2f2f2u32, 1.0, mut v))
-            }
-        }
-    }
-}
-
-priv fn is_stamp(word: str) -> bool {
-    let letters: u64 = 0
-    for i in 0..word.len() {
-        let b = word.byte(i)
-        if b >= 97u8 && b <= 122u8 { return false }
-        if b >= 65u8 && b <= 90u8 { letters += 1 }
-    }
-    letters > 1
-}
-
-/// A caption along the bottom, after the keys being pressed (if any), on a band dark enough to read it over anything.
-priv fn caption(key: str, text: str, t: f32, a: f32, b: f32, keys: str, pressed: bool, mut v: ui.View<Msg>) {
-    let see = shown(t, a, b)
-    if see <= 0.0 { return }
-    v.col(key, ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 12.0 + 7.0 * ramp(t, a, a + 0.5) } }) { mut v =>
-        v.row("band", ui.Box { w: .Hug, h: .Fixed { pt: 46.0 }, align: .Center, gap: 18.0, pad: ui.Insets.xy(20.0, 0.0), style: v.style(ui.Style { opacity: see, bg: .Some(ui.Color.from_rgb(0x090909u32, 0.94)) }) }) { mut v =>
-            if !keys.is_empty() {
-                v.row("k", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
-                    for k in keys.split(" ") { cap(k, pressed, mut v) }
-                }
-            }
-            words("l", text, 25.0, 1.0, mut v)
-        }
-    }
-}
-
 /// Middle of the picture.
 priv fn centre(key: str, mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
-    v.col(key, ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 14.0 }) { mut v => body(mut v) }
+    v.col(key, ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 12.0 }) { mut v => body(mut v) }
 }
 
-priv fn cap(label: str, down: bool, mut v: ui.View<Msg>) {
-    v.row(label, ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style {
-        bg: .Some(ui.Color.from_rgb(if down { 0xdc1f3au32 } else { 0x131211u32 }, 1.0)), border_w: 1.0, border: .Some(ui.Color.from_rgb(if down { 0xdc1f3au32 } else { 0x4a4744u32 }, 1.0))
-    }) }) { mut v => v.text("t", label, ink(15.0, if down { 0x0a0a0au32 } else { 0xf2f2f2u32 }, 1.0, mut v)) }
-}
+/// Real code: the part of `scene.blood` that decides how the blood melts.
+priv const CODE: [str; 22] = [
+    "/// Distance to the surface: a smooth union of the drops.",
+    "priv fn dist(ds: [Drop], x: f32, y: f32, z: f32) -> f32 {",
+    "    let d: f32 = 1000.0",
+    "    for s in ds {",
+    "        let dx = x - s.x",
+    "        let dy = y - s.y",
+    "        let dz = z - s.z",
+    "        let e = std.f32.sqrt(dx * dx + dy * dy + dz * dz) - s.r",
+    "        let h = std.f32.max(MELT - std.f32.abs(d - e), 0.0) / MELT",
+    "        d = std.f32.min(d, e) - h * h * MELT * 0.25",
+    "    }",
+    "    d",
+    "}",
+    "",
+    "/// The shot behind a panel `tall` texels high.",
+    "pub fn panel_shot(tall: f32) -> Shot3 {",
+    "    Shot3 {",
+    "        w: SCENE_W",
+    "        h: SCENE_H",
+    "        cx: SCENE_W.to_f32() * 0.62",
+    "        cy: tall * 0.52",
+    "        size: std.f32.min(tall * 0.27, SPREAD) / SPREAD",
+]
 
-/// Somebody's editor: work going on under the island. Lines of code as bars, one being typed.
-priv fn editor(t: f32, a: f32, mut v: ui.View<Msg>) {
-    if a <= 0.0 { return }
-    let grid: [u64; 14] = [18, 31, 0, 24, 40, 36, 22, 0, 28, 44, 33, 39, 19, 26]
-    v.col("desk", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, right: 0.0, top: 62.0, bottom: 0.0 }, style: v.style(ui.Style { opacity: a }) }) { mut v =>
-        v.col("win", ui.Box { w: .Fixed { pt: 700.0 }, h: .Fixed { pt: 340.0 }, gap: 9.0, pad: ui.Insets.xy(24.0, 20.0), style: v.style(ui.Style {
-            bg: .Some(ui.Color.from_rgb(0x0e0e0eu32, 1.0)), border_w: 1.0, border: .Some(ui.Color.from_rgb(0x232221u32, 1.0)), clip_children: true
-        }) }) { mut v =>
-            // Written on through the film, but fastest while the agents work.
-            let done = std.f32.max(t - 5.0, 0.0) * 0.10 + std.f32.clamp(t - 13.6, 0.0, 5.0) * 1.1
-            for i in 0..14u64 {
-                let k = i.to_f32()
-                let grown = std.f32.clamp(done - k + 5.0, 0.0, 1.0)
-                let n = grid[i].to_f32() * grown
-                let deep: f32 = if i % 4 == 0 { 0.0 } else if i % 4 == 3 { 44.0 } else { 22.0 }
-                v.row_ix(i, ui.Box { h: .Fixed { pt: 12.0 }, align: .Center, gap: 7.0 }) { mut v =>
-                    v.row("no", ui.Box { w: .Fixed { pt: 26.0 } }) { mut v => v.text("n", "${i + 41}", ink(9.0, 0x3a3836u32, 1.0, mut v)) }
-                    v.rect("in", ui.Box { w: .Fixed { pt: deep }, h: .Fixed { pt: 1.0 } })
-                    if n > 1.0 {
-                        bar_of("a", std.f32.min(n, 9.0) * 6.0, 0x5c1a27u32, mut v)
-                        if n > 9.0 { bar_of("b", (n - 9.0) * 6.0, if i % 3 == 1 { 0x3d3b39u32 } else { 0x2a2928u32 }, mut v) }
-                    }
-                    if grown > 0.0 && grown < 1.0 { bar_of("caret", 6.0, 0xdc1f3au32, mut v) }
+/// Somebody's editor, with somebody typing in it whenever the island is out of the way.
+priv fn editor(t: f32, mut v: ui.View<Msg>) {
+    let typing = std.f32.clamp(t - 0.25, 0.0, 1.0) * 24.0 - 24.0 + std.f32.clamp(t - 11.0, 0.0, 5.0) * 34.0 + std.f32.clamp(t - 18.6, 0.0, 1.4) * 30.0 + std.f32.clamp(t - 27.1, 0.0, 2.9) * 30.0
+    let left = typing + 409.0
+    v.col("desk", ui.Box { h: .Fill, pad: ui.Insets { left: 186.0, right: 0.0, top: 60.0, bottom: 0.0 }, gap: 0.0 }) { mut v =>
+        for i in 0..CODE.len() {
+            let text = CODE[i]
+            let n = columns(text).to_f32()
+            let shown = std.f32.clamp(left, 0.0, n)
+            let here = left >= 0.0 && left < n
+            left -= n + 1.0
+            v.row_ix(i, ui.Box { h: .Fixed { pt: 21.0 }, align: .Center }) { mut v =>
+                v.row("no", ui.Box { w: .Fixed { pt: 40.0 } }) { mut v => v.text("n", "${i + 58}", ink(11.0, 0x33312fu32, 1.0, mut v)) }
+                if shown > 0.0 {
+                    let line = text[0..byte_at(text, shown.to_u64())]
+                    v.text("t", line, ink(12.0, if text.starts_with("///") { 0x55524fu32 } else if text.contains("fn ") { 0xa8495au32 } else { 0x8a8784u32 }, 1.0, mut v))
                 }
+                if here { v.rect("caret", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 15.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xdc1f3au32, 1.0)) }) }) }
             }
         }
     }
 }
 
-priv fn bar_of(key: str, w: f32, rgb: u32, mut v: ui.View<Msg>) {
-    v.rect(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 8.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(rgb, 1.0)) }) })
-}
-
-/// How much of the big pool shows.
-priv fn pool_light(t: f32) -> f32 { std.f32.max(ramp(t, 0.0, 1.4) * (1.0 - ramp(t, 4.35, 4.75)), ramp(t, 37.17, 37.3)) * (1.0 - ramp(t, 42.2, 43.0)) }
-
-/// The big pool: it fills the picture, then falls up into the notch; at the end it comes back.
-priv fn pool_shot(t: f32) -> Shot3 {
-    let away = ramp(t, 3.5, 4.6)
-    let back = 1.0 - std.f32.exp(-std.f32.max(t - 37.15, 0.0) * 3.2)
-    let size = if t < 20.0 { 2.5 - 2.42 * away } else { 0.2 + 2.2 * back }
-    let cy = if t < 20.0 { 180.0 - 170.0 * away } else { 180.0 }
-    Shot3 { w: POOL_W, h: POOL_H, cx: 320.0, cy, size, rows: POOL_H }
-}
+/// How much of the big pool shows: only behind the end card.
+priv fn pool_light(t: f32) -> f32 { if t < FILM_TITLE { 0.0 } else { ramp(t, FILM_TITLE, FILM_TITLE + 1.2) * (1.0 - ramp(t, 34.2, 35.0)) } }
 
 fn stage(f: Film, mut v: ui.View<Msg>) {
     let t = f.t
-    let desk = ramp(t, 4.57, 4.64) * (1.0 - ramp(t, 36.55, 36.75))
-    v.stack("stage", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x090909u32, 1.0)) }) }) { mut v =>
-        let glow = pool_light(t)
-        if glow > 0.0 {
-            // Words sit on it at both ends, so it stays dark enough to read over.
-            v.image_styled("pool", ui.Size { w: STAGE_W, h: STAGE_H }, f.pool, v.style(ui.Style { opacity: glow * (if t < 20.0 { 0.72 } else { 0.72 - 0.38 * ramp(t, 37.0, 38.0) }) }))
-        }
-        editor(t, desk * 0.9, mut v)
-
-        centre("hook", mut v) { mut v =>
-            if t < 4.4 {
-                words("a", typed("your CODING AGENTS", t, 0.6, 20.0), 34.0, 1.0 - ramp(t, 4.0, 4.3), mut v)
-                words("b", if t > 2.05 { typed("live in a tab you forgot about.", t, 2.05, 19.0) } else { " " }, 34.0, 1.0 - ramp(t, 4.0, 4.3), mut v)
+    v.stack("stage", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0b0b0bu32, 1.0)) }) }) { mut v =>
+        if t < FILM_TITLE {
+            let up = ramp(t, 0.0, 0.5)
+            v.stack("mac", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: up }) }) { mut v =>
+                editor(t, mut v)
+                v.row("menu", ui.Box { h: .Fixed { pt: 32.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x171615u32, 1.0)) }) }) { mut v => v.space() }
+                draw(Win.Island, f.island, mut v)
             }
-        }
-        // The hard hits light the room.
-        let flash: f32 = 0.0
-        for h in FILM_HITS { if t >= h[0] && h[1] >= 0.8 { flash += 0.42 * h[1] * std.f32.exp(-(t - h[0]) * 11.0) } }
-        if flash > 0.01 {
-            v.rect("flash", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xdc1f3au32, std.f32.min(flash, 0.6))) }) })
-        }
-
-        // The menu bar's strip, and the island hanging from it.
-        if desk > 0.0 {
-            v.col("mac", ui.Box { h: .Fill, style: v.style(ui.Style { opacity: desk }) }) { mut v =>
-                v.row("menu", ui.Box { h: .Fixed { pt: 32.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x151413u32, 1.0)) }) }) { mut v => v.space() }
+            // Said once, when the camera has room for it.
+            let say = shown(t, 12.3, 15.4)
+            if say > 0.0 {
+                v.col("aside", ui.Box { h: .Fill, justify: .End, align: .End, pad: ui.Insets { left: 0.0, right: 56.0, top: 0.0, bottom: 48.0 }, style: v.style(ui.Style { opacity: say }) }) { mut v =>
+                    v.text("l", "3 agents. 0 windows.", ink(24.0, 0xf2f2f2u32, 1.0, mut v))
+                }
             }
-            v.col("hang", ui.Box { h: .Fill, style: v.style(ui.Style { opacity: desk }) }) { mut v => draw(Win.Island, f.island, mut v) }
-        }
-
-        let end = ramp(t, 37.17, 37.28) * (1.0 - ramp(t, 42.2, 42.9))
-        if end > 0.0 {
+        } else {
+            v.image_styled("pool", ui.Size { w: STAGE_W, h: STAGE_H }, f.pool, v.style(ui.Style { opacity: pool_light(t) * 0.62 }))
+            let out = 1.0 - ramp(t, 34.2, 34.9)
             centre("title", mut v) { mut v =>
-                v.text("name", "dev island", ink(72.0, 0xffffffu32, end, mut v))
-                words("tag", "your coding agents, in the NOTCH", 22.0, end * ramp(t, 38.5, 38.65), mut v)
-                v.rect("gap", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 18.0 } })
-                words("free", "free, open source, written in BLOOD", 15.0, end * ramp(t, 39.36, 39.46), mut v)
-                v.text("url", "github.com/ayoub-bahadda/dev-island", ink(17.0, 0xffffffu32, end * ramp(t, 41.0, 41.15), mut v))
+                v.text("name", "dev island", ink(60.0, 0xffffffu32, out * ramp(t, 30.0, 30.25), mut v))
+                v.text("what", "coding agents in your notch. free, open source.", ink(16.0, 0xd8d8d8u32, out * ramp(t, 31.0, 31.3), mut v))
+                v.text("url", "github.com/ayoub-bahadda/dev-island", ink(16.0, 0xffffffu32, out * ramp(t, 32.0, 32.3), mut v))
             }
         }
     }
 }
 
-/// The layer the camera doesn't move.
+/// Keys as they are pressed, in the corner, where the camera can't move them.
 fn titles(f: Film, mut v: ui.View<Msg>) {
     let t = f.t
     v.stack("titles", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        caption("notch", "so we put them in the NOTCH", t, 4.9, 6.7, "", false, mut v)
-        caption("say", "just SAY IT and it's running", t, 6.75, 13.2, "⌥ ⇧ space", during(t, 6.95, 7.5), mut v)
-        caption("work", "they work. YOU WORK", t, 14.2, 18.3, "", false, mut v)
-        caption("yes", "commands wait for YOUR YES", t, 19.0, 24.6, "1", during(t, FILM_KEY - 0.05, FILM_KEY + 0.35), mut v)
-        caption("comes", "the ANSWER comes to you", t, 25.5, 31.8, "", false, mut v)
-        caption("pay", "on subscriptions you ALREADY HAVE", t, 32.1, 34.1, "", false, mut v)
-        caption("music", "and SPOTIFY too", t, 34.3, 36.2, "", false, mut v)
+        for hot in [1.4f32, 5.9, 8.65] { pressed("⌥ ⇧ space", t, hot, mut v) }
+        pressed("1", t, KEY_AT, mut v)
+    }
+}
+
+priv fn pressed(keys: str, t: f32, at: f32, mut v: ui.View<Msg>) {
+    let see = ramp(t, at - 0.12, at - 0.04) * (1.0 - ramp(t, at + 0.75, at + 1.0))
+    if see <= 0.0 { return }
+    let down = during(t, at, at + 0.22)
+    v.col("k${(at * 10.0).to_u64()}", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 30.0 }, style: v.style(ui.Style { opacity: see }) }) { mut v =>
+        v.row("r", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+            for k in keys.split(" ") {
+                v.row(k, ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(11.0, 0.0), style: v.style(ui.Style {
+                    bg: .Some(ui.Color.from_rgb(if down { 0xf2f2f2u32 } else { 0x1b1a19u32 }, 1.0)), radius: 6.0, border_w: 1.0, border: .Some(ui.Color.from_rgb(0x4a4744u32, 1.0))
+                }) }) { mut v => v.text("t", k, ink(15.0, if down { 0x0a0a0au32 } else { 0xf2f2f2u32 }, 1.0, mut v)) }
+            }
+        }
     }
 }
 
@@ -305,7 +288,7 @@ pub fn run_film(dir: str, stills: Vec<f32>) -> u8 needs { ui.WindowHost, std.sys
             scene = if scene.is_none() { sh.upload_image(px.view_of(), SCENE_W, SCENE_H) } else { sh.replace_image(scene, px.view_of(), SCENE_W, SCENE_H) }
         }
         if pool_light(t) > 0.0 {
-            render_scene(mut px, pool_shot(t), 3.0 + t * 0.75, 0.0, 0.0)
+            render_scene(mut px, Shot3 { w: POOL_W, h: POOL_H, cx: 320.0, cy: 180.0, size: 2.3, rows: POOL_H }, 3.0 + t * 0.6, 0.0, 0.0)
             pool = if pool.is_none() { sh.upload_image(px.view_of(), POOL_W, POOL_H) } else { sh.replace_image(pool, px.view_of(), POOL_W, POOL_H) }
         }
         f.pool = pool

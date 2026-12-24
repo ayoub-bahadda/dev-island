@@ -362,7 +362,7 @@ priv fn agent(s: Island, mut v: ui.View<Msg>) {
     v.row("head", ui.Box { align: .Center, gap: 9.0 }) { mut v =>
         reticle("r", a.stage, s.phase * 6.0, mut v)
         v.col("t", ui.Box { gap: 2.0 }) { mut v =>
-            v.text("task", clip(a.task, 34), mono(12.0, WHITE, mut v))
+            v.text("task", clip(a.task, 34 - (if a.turns.len() > 1 && a.ask.is_none() { 9 } else { 0 }) - (if busy_stage(a.stage) { 4 } else { 0 })), mono(12.0, WHITE, mut v))
             v.text("sub", "${clip(folder_name(s, a.dir), 22)} / ${stage_word(a)}", mono(10.0, GRAY, mut v))
         }
         if a.turns.len() > 1 && a.ask.is_none() {

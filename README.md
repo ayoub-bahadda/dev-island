@@ -189,7 +189,7 @@ dev-island/
 │   ├── docs.blood         renders the README images from demo data
 │   └── film.blood         the release film, with score.blood as its soundtrack
 ├── native/                agent pipes · speech · Mach counters · panel placement and focus
-├── film/                  narration, and what puts frames and sound into a video
+├── film/                  the voice, and what puts frames and sound into a video
 ├── packaging/Info.plist   app bundle metadata
 └── docs/                  images used here
 ```

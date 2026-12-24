@@ -1,20 +1,11 @@
-/// The film's soundtrack, cut like an action trailer: war drums, low brass, a racing string figure,
-/// risers and dead stops, all synthesised here, under a narrator read from a WAV file.
+/// The film's soundtrack: a small 120 bpm groove whose melody is played on the island's own drop,
+/// under a person talking to the app (read from a WAV file).
 namespace dev_island
 
 priv const TURN: f32 = 6.2831855
 
-/// Where the picture is hit, and how hard. The camera kicks on the same list.
-pub const FILM_HITS: [[f32; 2]; 11] = [
-    [4.6, 1.0], [7.0, 0.45], [11.9, 0.8], [13.4, 0.7], [20.4, 0.8], [22.6, 1.0],
-    [27.0, 0.9], [32.0, 0.6], [34.2, 0.6], [37.2, 1.3], [39.4, 0.7],
-]
-
-/// The music stops dead here, so what comes next lands.
-priv const STOPS: [[f32; 2]; 4] = [[4.36, 4.6], [18.2, 18.6], [24.85, 25.2], [36.72, 37.2]]
-
-/// An eighth note at 140 to the minute.
-priv const EIGHTH: f32 = 0.2142857
+/// Half a second to the beat, two to the bar line of the edit.
+priv const BEAT: f32 = 0.5
 
 priv struct Desk {
     l: Vec<f32>
@@ -59,158 +50,6 @@ priv fn drum(mut d: Desk, at: f32, hz: f32, len: f32, gain: f32, pan: f32, skin:
     }
 }
 
-/// A sharp crack.
-priv fn crack(mut d: Desk, at: f32, gain: f32, bite: f32) {
-    let start = sample_at(at)
-    let low: f32 = 0.0
-    for i in 0..sample_at(0.30) {
-        let t = i.to_f32() / RATE.to_f32()
-        let n = hiss(mut d)
-        low += (n - low) * 0.30
-        put(mut d, start + i, (n - low) * std.f32.exp(-t * bite) * gain, 0.5, 0.30)
-    }
-}
-
-/// Three saws a hair apart through a closing filter: a bow bouncing off a string.
-priv fn bow(mut d: Desk, at: f32, hz: f32, gain: f32, pan: f32) {
-    let start = sample_at(at)
-    let a: f32 = 0.0
-    let b: f32 = 0.33
-    let c: f32 = 0.71
-    let one: f32 = 0.0
-    let two: f32 = 0.0
-    for i in 0..sample_at(0.24) {
-        let t = i.to_f32() / RATE.to_f32()
-        spin(mut a, hz)
-        spin(mut b, hz * 1.006)
-        spin(mut c, hz * 0.994)
-        let open = 0.05 + 0.26 * std.f32.exp(-t * 20.0)
-        one += ((a + b + c) * 0.667 - 1.0 - one) * open
-        two += (one - two) * open
-        put(mut d, start + i, two * std.f32.min(t / 0.004, 1.0) * std.f32.exp(-t * 13.0) * gain, pan, 0.20)
-    }
-}
-
-/// The trailer's brass: a wall of saws that opens, snarls and falls away.
-priv fn brass(mut d: Desk, at: f32, hz: f32, len: f32, gain: f32) {
-    let start = sample_at(at)
-    let n = sample_at(len)
-    let of: [f32; 7] = [1.0, 1.007, 0.993, 1.4983, 2.0, 2.011, 3.0]
-    let level: [f32; 7] = [1.0, 0.8, 0.8, 0.45, 0.6, 0.5, 0.22]
-    let phase: [f32; 7] = [0.0, 0.2, 0.5, 0.7, 0.1, 0.9, 0.4]
-    let l1: f32 = 0.0
-    let l2: f32 = 0.0
-    for i in 0..n {
-        let t = i.to_f32() / RATE.to_f32()
-        let u = t / len
-        let fall = 1.0 - 0.035 * u * u
-        let sum: f32 = 0.0
-        for k in 0..7u64 {
-            let p = phase[k]
-            spin(mut p, hz * of[k] * fall)
-            phase[k] = p
-            sum += (p * 2.0 - 1.0) * level[k]
-        }
-        let open = 0.012 + 0.20 * std.f32.min(t / 0.09, 1.0) * std.f32.exp(-u * 3.4)
-        l1 += (sum - l1) * open
-        l2 += (l1 - l2) * open
-        let hot = l2 * 2.4
-        let v = hot / (1.0 + std.f32.abs(hot)) * std.f32.min(t / 0.018, 1.0) * std.f32.exp(-u * 2.4) * std.f32.min((1.0 - u) * 12.0, 1.0)
-        put(mut d, start + i, v * gain, 0.5, 0.34)
-    }
-}
-
-/// Everything at once.
-priv fn hit(mut d: Desk, at: f32, force: f32) {
-    drum(mut d, at, 38.0, 1.9, 1.15 * force, 0.5, 0.9)
-    drum(mut d, at, 74.0, 0.55, 0.75 * force, 0.42, 1.6)
-    drum(mut d, at + 0.012, 98.0, 0.40, 0.45 * force, 0.60, 1.6)
-    crack(mut d, at, 0.34 * force, 13.0)
-    if force > 0.65 { brass(mut d, at, 36.71, 2.6, 0.95 * force) }
-}
-
-/// Air and strings climbing from `a` until they are cut off at `b`.
-priv fn riser(mut d: Desk, a: f32, b: f32, gain: f32) {
-    let start = sample_at(a)
-    let n = sample_at(b - a)
-    let low: f32 = 0.0
-    let band: f32 = 0.0
-    let p: f32 = 0.0
-    let q: f32 = 0.5
-    let soft: f32 = 0.0
-    for i in 0..n {
-        let u = i.to_f32() / n.to_f32()
-        let f = 2.0 * std.f32.sin(3.1415927 * (260.0 + 5200.0 * u * u) / RATE.to_f32())
-        low += f * band
-        band += f * (hiss(mut d) - low - 0.45 * band)
-        let hz = 146.83 * std.f32.pow(2.0, u * 2.0)
-        spin(mut p, hz)
-        spin(mut q, hz * 1.012)
-        soft += ((p + q) - 1.0 - soft) * (0.06 + 0.22 * u)
-        // The flutter speeds up as it climbs.
-        let flutter = 0.62 + 0.38 * std.f32.sin(TURN * (5.0 * u + 13.0 * u * u) * (b - a))
-        put(mut d, start + i, (band * 0.42 + soft * 0.34) * u * u * flutter * gain, 0.5 + 0.22 * std.f32.sin(u * 9.0), 0.25)
-    }
-}
-
-/// A thin held string that trembles.
-priv fn tremble(mut d: Desk, a: f32, b: f32, hz: f32, gain: f32) {
-    let start = sample_at(a)
-    let n = sample_at(b - a)
-    let p: f32 = 0.0
-    let q: f32 = 0.4
-    let soft: f32 = 0.0
-    for i in 0..n {
-        let t = i.to_f32() / RATE.to_f32()
-        spin(mut p, hz)
-        spin(mut q, hz * 1.0045)
-        soft += ((p + q) - 1.0 - soft) * 0.22
-        let env = std.f32.min(t / 0.4, 1.0) * std.f32.min((n - i).to_f32() / RATE.to_f32() / 0.05, 1.0)
-        put(mut d, start + i, soft * env * (0.55 + 0.45 * std.f32.sin(TURN * 13.0 * t)) * gain, 0.62, 0.45)
-    }
-}
-
-/// Lub, dub.
-priv fn heart(mut d: Desk, at: f32, gain: f32) {
-    drum(mut d, at, 44.0, 0.42, gain, 0.5, 0.25)
-    drum(mut d, at + 0.24, 40.0, 0.36, gain * 0.65, 0.5, 0.2)
-}
-
-/// Semitones above `hz`.
-priv fn up(hz: f32, n: f32) -> f32 { hz * std.f32.pow(2.0, n / 12.0) }
-
-/// The chase, from `a` to `b`. `drive` 1 is strings and bass, 2 adds drums, 3 adds brass and cracks.
-priv fn chase(mut d: Desk, a: f32, b: f32, drive: u64) {
-    let figure: [f32; 8] = [0.0, 0.0, 3.0, 0.0, 7.0, 0.0, 5.0, 3.0]
-    // D, D, B flat, C: a bar each.
-    let roots: [f32; 4] = [0.0, 0.0, -4.0, -2.0]
-    let k: u64 = 0
-    loop {
-        let at = a + k.to_f32() * EIGHTH
-        if at > b - 0.05 { break }
-        let bar = k / 8
-        let root = roots[bar % 4]
-        let beat = k % 8
-        let lean: f32 = if beat % 2 == 0 { 1.0 } else { 0.68 }
-        bow(mut d, at, up(293.66, root + figure[beat]), 1.05 * lean, 0.30)
-        bow(mut d, at, up(146.83, root + figure[beat]), 1.20 * lean, 0.68)
-        if drive > 1 { bow(mut d, at + EIGHTH * 0.5, up(587.33, root + figure[beat]), 0.62, 0.36) }
-        bow(mut d, at, up(73.42, root), 1.45 * lean, 0.5)
-        if drive > 1 {
-            if beat == 0 || beat == 3 || beat == 6 { drum(mut d, at, 58.0, 0.42, 1.0, 0.5, 1.5) }
-            if beat == 1 || beat == 4 || beat == 5 { drum(mut d, at, 96.0, 0.26, 0.58, if beat == 4 { 0.25 } else { 0.75 }, 1.6) }
-        }
-        if drive > 2 {
-            if beat == 4 { crack(mut d, at, 0.40, 15.0) }
-            if beat == 0 && bar > 0 { brass(mut d, at, up(73.42, root), 1.0, 0.62) }
-            // A fill into the next bar.
-            if beat == 7 && bar % 2 == 1 { for j in 0..3u64 { drum(mut d, at + j.to_f32() * EIGHTH / 3.0, 120.0 - 14.0 * j.to_f32(), 0.2, 0.62, 0.3 + 0.2 * j.to_f32(), 1.5) } }
-        }
-        k += 1
-        continue
-    }
-}
-
 /// The first 16-bit mono samples in a WAV file's data chunk.
 priv fn read_wav(file: Vec<u8>) -> Vec<f32> {
     let out: Vec<f32> = []
@@ -252,49 +91,166 @@ priv fn hall(send: Vec<f32>, spread: u64) -> Vec<f32> {
     out
 }
 
-/// The music on its own.
+/// Hand clap: three quick bursts of filtered noise, the last one rings.
+priv fn clap(mut d: Desk, at: f32, gain: f32) {
+    for k in 0..3u64 {
+        let start = sample_at(at + k.to_f32() * 0.011)
+        let low: f32 = 0.0
+        let high: f32 = 0.0
+        for i in 0..sample_at(0.20) {
+            let t = i.to_f32() / RATE.to_f32()
+            low += (hiss(mut d) - low) * 0.34
+            high += (low - high) * 0.10
+            put(mut d, start + i, (low - high) * std.f32.exp(-t * (if k == 2 { 26.0 } else { 160.0 })) * gain, 0.5, 0.22)
+        }
+    }
+}
+
+priv fn hat(mut d: Desk, at: f32, gain: f32, tail: f32, pan: f32) {
+    let start = sample_at(at)
+    let low: f32 = 0.0
+    for i in 0..sample_at(0.16) {
+        let t = i.to_f32() / RATE.to_f32()
+        let n = hiss(mut d)
+        low += (n - low) * 0.62
+        put(mut d, start + i, (n - low) * std.f32.exp(-t * tail) * gain, pan, 0.04)
+    }
+}
+
+/// A key on a laptop: a tick and the desk under it.
+priv fn tap(mut d: Desk, at: f32, gain: f32, pan: f32) {
+    let start = sample_at(at)
+    let low: f32 = 0.0
+    let p: f32 = 0.0
+    for i in 0..sample_at(0.05) {
+        let t = i.to_f32() / RATE.to_f32()
+        low += (hiss(mut d) - low) * 0.30
+        spin(mut p, 190.0)
+        put(mut d, start + i, (low * std.f32.exp(-t * 210.0) + 0.35 * std.f32.sin(p * TURN) * std.f32.exp(-t * 120.0)) * gain, pan, 0.05)
+    }
+}
+
+/// Somebody typing from `a` to `b`, in uneven little runs.
+priv fn typing(mut d: Desk, a: f32, b: f32, gain: f32) {
+    let at = a
+    let k: u64 = 0
+    while at < b {
+        tap(mut d, at, gain * (0.7 + 0.3 * std.f32.abs(hiss(mut d))), 0.44 + 0.12 * std.f32.abs(hiss(mut d)))
+        k += 1
+        at += 0.075 + 0.05 * std.f32.abs(hiss(mut d)) + (if k % 7 == 0 { 0.13 } else { 0.0 })
+    }
+}
+
+/// The app's drop as an instrument: the same samples, played back at the speed of `hz`.
+priv fn plip(mut d: Desk, drop: Vec<f32>, at: f32, hz: f32, gain: f32, pan: f32) {
+    let start = sample_at(at)
+    let rate = hz / 1046.5
+    let n = ((drop.len() - 2).to_f32() / rate).to_u64()
+    for i in 0..n {
+        let x = i.to_f32() * rate
+        let k = x.to_u64()
+        let part = x - k.to_f32()
+        put(mut d, start + i, (drop[k] * (1.0 - part) + drop[k + 1] * part) * gain, pan, 0.30)
+    }
+}
+
+/// A round bass note.
+priv fn bass(mut d: Desk, at: f32, len: f32, hz: f32, gain: f32) {
+    let start = sample_at(at)
+    let n = sample_at(len)
+    let p: f32 = 0.0
+    for i in 0..n {
+        let t = i.to_f32() / RATE.to_f32()
+        spin(mut p, hz)
+        let v = std.f32.sin(p * TURN) + 0.28 * std.f32.sin(p * TURN * 2.0) + 0.08 * std.f32.sin(p * TURN * 3.0)
+        put(mut d, start + i, v * std.f32.min(t / 0.008, 1.0) * std.f32.min((n - i).to_f32() / 900.0, 1.0) * gain, 0.5, 0.0)
+    }
+}
+
+/// One electric-piano chord: each note a sine bent by its own octave.
+priv fn keys(mut d: Desk, at: f32, notes: [f32; 4], len: f32, gain: f32) {
+    let start = sample_at(at)
+    for k in 0..4u64 {
+        let p: f32 = 0.0
+        let q: f32 = 0.0
+        for i in 0..sample_at(len + 0.25) {
+            let t = i.to_f32() / RATE.to_f32()
+            spin(mut p, notes[k])
+            spin(mut q, notes[k] * 2.0)
+            let bell = 0.35 + std.f32.exp(-t * 6.0) * 1.7
+            let hold = std.f32.exp(-t * 1.6) * std.f32.clamp((len + 0.25 - t) / 0.25, 0.0, 1.0)
+            put(mut d, start + i, std.f32.sin(p * TURN + bell * std.f32.sin(q * TURN)) * std.f32.min(t / 0.005, 1.0) * hold * gain, 0.26 + 0.16 * k.to_f32(), 0.24)
+        }
+    }
+}
+
+priv fn during(t: f32, a: f32, b: f32) -> bool { t >= a && t < b }
+
+/// C minor 7, A flat major 7, E flat, B flat: a bar each.
+priv const CHORDS: [[f32; 4]; 4] = [
+    [261.63, 311.13, 392.0, 466.16], [207.65, 261.63, 311.13, 392.0], [196.0, 233.08, 311.13, 392.0], [174.61, 233.08, 293.66, 349.23],
+]
+priv const ROOTS: [f32; 4] = [65.41, 51.91, 77.78, 58.27]
+
+/// The music, which leaves room wherever the picture needs quiet.
 priv fn music_bed() -> Desk {
     let n = sample_at(FILM_SECS)
     let d = Desk { l: Vec.filled<f32>(n, 0.0), r: Vec.filled<f32>(n, 0.0), hall: Vec.filled<f32>(n, 0.0) }
-    // The threat.
-    brass(mut d, 0.1, 36.71, 4.2, 0.50)
-    for b in 0..4u64 { heart(mut d, 0.45 + b.to_f32() * 0.95, 0.80) }
-    tremble(mut d, 1.6, 4.3, 587.33, 0.10)
-    riser(mut d, 2.0, 4.36, 0.95)
-
-    for h in FILM_HITS { hit(mut d, h[0], h[1]) }
-
-    // Into the notch, and the prompt.
-    chase(mut d, 5.03, 7.0, 1)
-    chase(mut d, 7.0, 11.85, 2)
-    riser(mut d, 10.4, 11.9, 0.60)
-    chase(mut d, 11.9, 13.4, 3)
-    chase(mut d, 13.4, 18.2, 3)
-    riser(mut d, 16.6, 18.2, 0.60)
-
-    // It asks. Hold your breath.
-    tremble(mut d, 18.7, 20.4, 880.0, 0.13)
-    heart(mut d, 18.95, 0.75)
-    heart(mut d, 19.75, 0.80)
-    chase(mut d, 20.4, 22.3, 1)
-    riser(mut d, 21.3, 22.55, 0.55)
-    chase(mut d, 22.6, 24.85, 3)
-
-    // The answer.
-    tremble(mut d, 25.3, 27.0, 1174.66, 0.12)
-    heart(mut d, 25.55, 0.75)
-    riser(mut d, 25.7, 26.97, 0.75)
-    chase(mut d, 27.0, 32.0, 3)
-    chase(mut d, 32.0, 34.2, 3)
-    chase(mut d, 34.2, 36.72, 3)
-    riser(mut d, 34.6, 36.72, 1.0)
-
-    // The name.
-    brass(mut d, 37.2, 73.42, 3.6, 0.70)
-    brass(mut d, 37.2, 110.0, 3.4, 0.40)
-    for j in 0..4u64 { drum(mut d, 38.55 + j.to_f32() * 0.107, 70.0 + 9.0 * j.to_f32(), 0.3, 0.50, 0.3 + 0.13 * j.to_f32(), 1.4) }
-    brass(mut d, 39.4, 36.71, 3.2, 0.55)
-    heart(mut d, 41.0, 0.70)
+    let drop = render_drop()
+    typing(mut d, 0.25, 1.25, 0.34)
+    typing(mut d, 11.1, 15.9, 0.10)
+    typing(mut d, 18.7, 19.9, 0.20)
+    typing(mut d, 27.2, 28.0, 0.20)
+    typing(mut d, 28.7, 29.7, 0.26)
+    for at in [1.4f32, 5.9, 8.65, 18.0] { tap(mut d, at, 0.75, 0.5) }
+    // Sixteenths of the bar where the drop plays, and what: a phrase that answers itself.
+    let tune: [f32; 16] = [1046.5, 0.0, 0.0, 783.99, 0.0, 0.0, 932.33, 0.0, 0.0, 622.25, 0.0, 0.0, 783.99, 0.0, 698.46, 0.0]
+    let reply: [f32; 16] = [622.25, 0.0, 0.0, 783.99, 0.0, 0.0, 1046.5, 0.0, 0.0, 932.33, 0.0, 1244.5, 0.0, 0.0, 0.0, 0.0]
+    for bar in 1..15u64 {
+        let at = bar.to_f32() * 2.0
+        let c = (bar - 1) % 4
+        // It holds its breath when an agent has something to say.
+        let hush = during(at, 16.0, 17.9) || during(at, 20.0, 21.9) || at >= 28.0
+        let beat = at >= 6.0 && !hush
+        let full = at >= 10.0 && !hush
+        keys(mut d, at, CHORDS[c], if hush { 1.9 } else { 0.42 }, if hush { 0.15 } else { 0.12 })
+        if hush {
+            // Two quiet drops keep time through the pause.
+            plip(mut d, drop, at + 1.0, 783.99, 0.10, 0.36)
+            plip(mut d, drop, at + 1.5, 622.25, 0.08, 0.64)
+            for k in 0..4u64 { hat(mut d, at + 0.25 + k.to_f32() * 0.5, 0.10, 60.0, 0.58) }
+        }
+        if !hush {
+            keys(mut d, at + 0.75, CHORDS[c], 0.18, 0.075)
+            keys(mut d, at + 1.25, CHORDS[c], 0.30, 0.085)
+        }
+        for k in 0..16u64 {
+            // The off sixteenths come a hair late.
+            let when = at + k.to_f32() * 0.125 + (if k % 2 == 1 { 0.016 } else { 0.0 })
+            if beat { hat(mut d, when, if k % 4 == 2 { 0.36 } else if k % 2 == 0 { 0.17 } else { 0.12 }, if k % 4 == 2 { 28.0 } else { 90.0 }, 0.58) }
+            let note = if bar % 2 == 1 { tune[k] } else { reply[k] }
+            if note > 0.0 && at >= 4.0 && (full || k % 3 == 0) && !hush { {
+                plip(mut d, drop, when, note, 0.17, if k % 2 == 0 { 0.30 } else { 0.72 })
+                plip(mut d, drop, when, note * 0.5, 0.12, 0.5)
+            } }
+        }
+        if beat {
+            for b in 0..4u64 { drum(mut d, at + b.to_f32() * BEAT, 47.0, 0.26, 0.66, 0.5, 0.35) }
+            bass(mut d, at + 0.02, 0.36, ROOTS[c], 0.30)
+            bass(mut d, at + 0.75, 0.20, ROOTS[c], 0.27)
+            bass(mut d, at + 1.25, 0.22, ROOTS[c] * 2.0, 0.17)
+            bass(mut d, at + 1.625, 0.30, ROOTS[c], 0.27)
+        }
+        if full {
+            clap(mut d, at + 0.5, 0.62)
+            clap(mut d, at + 1.5, 0.62)
+        }
+    }
+    // Home: the chord, and the phrase one last time.
+    keys(mut d, FILM_TITLE, [130.81, 261.63, 392.0, 622.25], 4.2, 0.15)
+    bass(mut d, FILM_TITLE, 2.6, 65.41, 0.22)
+    drum(mut d, FILM_TITLE, 47.0, 0.4, 0.7, 0.5, 0.3)
+    for k in 0..4u64 { plip(mut d, drop, FILM_TITLE + 0.5 + k.to_f32() * 0.375, [523.25f32, 622.25, 783.99, 1046.5][k], 0.24, 0.35 + 0.1 * k.to_f32()) }
     d
 }
 
@@ -304,50 +260,34 @@ pub fn render_score(voice: Vec<f32>) -> (Vec<f32>, Vec<f32>) {
     let n = d.l.len()
     let wet_l = hall(d.hall, 0)
     let wet_r = hall(d.hall, 71)
-    let said: Vec<f32> = Vec.with_capacity<f32>(n)
-    let low: f32 = 0.0
-    for i in 0..n {
-        // Close to the microphone: more chest, a little heat.
-        let v = if i < voice.len() { voice[i] } else { 0.0 }
-        low += (v - low) * 0.028
-        let warm = v * 1.25 + low * 1.5
-        said.push(warm / (1.0 + std.f32.abs(warm) * 0.55))
-    }
-    let room = hall(said, 37)
-
     let out_l: Vec<f32> = Vec.with_capacity<f32>(n)
     let out_r: Vec<f32> = Vec.with_capacity<f32>(n)
     let talk: f32 = 0.0
-    let gate: f32 = 1.0
     for i in 0..n {
         let t = i.to_f32() / RATE.to_f32()
-        // The music steps back while someone speaks, and stops dead where it is told to.
-        let loud = std.f32.abs(said[i])
-        talk += (loud - talk) * (if loud > talk { 0.004 } else { 0.00006 })
-        let cut = for s in STOPS { if t >= s[0] && t < s[1] { break true } } else { false }
-        gate += ((if cut { 0.0 } else { 1.0 }) - gate) * 0.004
-        let bed = gate / (1.0 + 4.6 * talk)
-        let fade = std.f32.clamp((FILM_SECS - t) / 1.1, 0.0, 1.0)
-        let l = (d.l[i] + wet_l[i] * 0.55) * bed * 0.92 + said[i] * 1.12 + room[i] * 0.10
-        let r = (d.r[i] + wet_r[i] * 0.55) * bed * 0.92 + said[i] * 1.12 + room[i] * 0.10
-        out_l.push(l * fade)
-        out_r.push(r * fade)
+        let said = if i < voice.len() { voice[i] } else { 0.0 }
+        // The music leans back while someone speaks.
+        let loud = std.f32.abs(said)
+        talk += (loud - talk) * (if loud > talk { 0.003 } else { 0.00008 })
+        let bed = 1.0 / (1.0 + 4.0 * talk)
+        let fade = std.f32.clamp((FILM_SECS - t) / 1.2, 0.0, 1.0)
+        out_l.push(((d.l[i] + wet_l[i] * 0.35) * bed + said * 0.80) * fade)
+        out_r.push(((d.r[i] + wet_r[i] * 0.35) * bed + said * 0.80) * fade)
     }
-    // The app's own drop, untouched, in the silences made for it.
+    // The app's own notification, as it really sounds.
     let drop = render_drop()
     for at in FILM_DROPS {
         let start = sample_at(at)
         for i in 0..drop.len() {
             if start + i < n {
-                out_l[start + i] = out_l[start + i] + drop[i] * 0.95
-                out_r[start + i] = out_r[start + i] + drop[i] * 0.95
+                out_l[start + i] = out_l[start + i] + drop[i] * 0.40
+                out_r[start + i] = out_r[start + i] + drop[i] * 0.40
             }
         }
     }
-    // Loud, with a soft ceiling.
     for i in 0..n {
-        out_l[i] = ceiling(out_l[i] * 1.35)
-        out_r[i] = ceiling(out_r[i] * 1.35)
+        out_l[i] = ceiling(out_l[i] * 2.1)
+        out_r[i] = ceiling(out_r[i] * 2.1)
     }
     (out_l, out_r)
 }
@@ -361,7 +301,7 @@ priv fn ceiling(v: f32) -> f32 {
     if v < 0.0 { -bent } else { bent }
 }
 
-/// Writes the track to `path`, narrated by the WAV file `voice`.
+/// Writes the track to `path`, with the WAV file `voice` over it.
 pub fn run_score(path: str, voice: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     try {
         let said = read_wav(std.sys.Fs.read(voice)?)

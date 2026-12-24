@@ -1,6 +1,6 @@
 #!/bin/sh
 # Renders the release film: the app draws every frame and plays every
-# instrument; the narration (film/voice.wav) comes from film/voice.py.
+# instrument; the voice (film/voice.wav) comes from film/voice.py.
 # usage: film/make.sh [OUT.mp4 [STILL_DIR SECOND...]]
 set -eu
 cd "$(dirname "$0")/.."
