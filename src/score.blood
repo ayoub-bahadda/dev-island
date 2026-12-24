@@ -252,90 +252,105 @@ priv const CHORDS: [[f32; 4]; 4] = [
 ]
 priv const ROOTS: [f32; 4] = [65.41, 51.91, 77.78, 58.27]
 
+/// How much music there is from each second on: 0 a pulse, 1 tension, 2 a groove under the voice,
+/// 3 everything, 4 half time and heavy, 5 holding its breath.
+priv const ENERGY: [[f32; 2]; 24] = [
+    [0.0, 0.0], [8.4375, 1.0], [16.875, 0.0], [19.2, 5.0], [21.5625, 3.0], [25.3125, 2.0], [28.59375, 1.0], [31.40625, 2.0],
+    [37.96875, 3.0], [42.65625, 1.0], [48.75, 5.0], [52.5, 3.0], [54.84375, 1.0], [57.1875, 5.0], [58.125, 2.0], [69.375, 5.0],
+    [70.78125, 3.0], [86.25, 5.0], [89.0625, 4.0], [99.84375, 1.0], [104.0625, 2.0], [116.0, 5.0], [118.125, 3.0], [122.34375, 1.0],
+]
+
+priv fn energy(t: f32) -> u64 {
+    if t >= 135.6 { return 5 }
+    if t >= 132.18 { return 2 }
+    let e: f32 = 0.0
+    for x in ENERGY { if t >= x[0] - 0.01 { e = x[1] } }
+    e.to_u64()
+}
+
 /// The music, cut to the picture.
 priv fn music_bed() -> Desk {
     let n = sample_at(FILM_SECS)
     let d = Desk { l: Vec.filled<f32>(n, 0.0), r: Vec.filled<f32>(n, 0.0), hall: Vec.filled<f32>(n, 0.0) }
     let drop = render_drop()
     let step = FILM_BEAT / 4.0
-
-    // The dark: a pulse, one line at a time, then everything climbs and stops.
-    impact(mut d, 0.0, 0.55)
-    for k in 0..4u64 { drum(mut d, k.to_f32() * 2.0 * FILM_BEAT, 42.0, 0.5, 0.75, 0.5, 0.35) }
-    growl(mut d, 0.0, 1.8, 65.41, 0.13, 0.05)
-    impact(mut d, 1.875, 0.55)
-    growl(mut d, 1.875, 1.4, 51.91, 0.13, 0.05)
-    plip(mut d, drop, 2.8125, 523.25, 0.22, 0.5)
-    riser(mut d, 3.4, 5.36, 0.62)
-    for k in 0..14u64 {
-        let u = k.to_f32() / 14.0
-        drum(mut d, 3.75 + 1.60 * (1.0 - (1.0 - u) * (1.0 - u)) , 78.0 + 60.0 * u, 0.12, 0.28 + 0.42 * u, 0.5, 0.2)
-    }
-
-    // Sixteenths of the bar where the drop plays.
+    // Sixteenths of the bar where the drop plays: a phrase, and its answer.
     let tune: [f32; 16] = [1046.5, 0.0, 0.0, 783.99, 0.0, 0.0, 932.33, 0.0, 0.0, 622.25, 0.0, 783.99, 0.0, 0.0, 1244.5, 0.0]
-    for bar in 3..15u64 {
+    let reply: [f32; 16] = [622.25, 0.0, 0.0, 783.99, 0.0, 0.0, 1046.5, 0.0, 0.0, 932.33, 0.0, 1244.5, 0.0, 0.0, 0.0, 0.0]
+    for bar in 0..74u64 {
         let at = bar.to_f32() * FILM_BEAT * 4.0
-        let c = (bar - 3) % 4
+        let c = (bar + 1) % 4
         for k in 0..16u64 {
             let when = at + k.to_f32() * step
-            // Someone is talking; an agent has news; the numbers.
-            let talk = during(when, 7.5, 9.6)
-            let held = during(when, 14.0, 15.93) || during(when, 16.87, 17.34)
-            let count = when >= 21.56
-            if when >= 27.18 { continue }
-            if held {
-                if k % 4 == 0 { hat(mut d, when, 0.22, 60.0, 0.6) }
-                continue
+            let e = energy(when)
+            let beat = k % 4 == 0
+            if e == 0 {
+                if k % 8 == 0 { drum(mut d, when, 42.0, 0.5, 0.75, 0.5, 0.35) }
+                if k == 0 { growl(mut d, when, FILM_BEAT * 3.8, ROOTS[c], 0.16, 0.05) }
+            } else if e == 1 {
+                if k % 8 == 0 { drum(mut d, when, 44.0, 0.35, 0.62, 0.5, 0.25) }
+                hat(mut d, when, if k % 4 == 2 { 0.24 } else { 0.11 }, 85.0, 0.6)
+                if k % 2 == 1 { growl(mut d, when, step * 0.9, ROOTS[c], 0.17, 0.09) }
+                if k == 0 { stab(mut d, when, CHORDS[c], FILM_BEAT * 3.6, 0.018, 0.05) }
+            } else if e == 2 || e == 3 {
+                let full = e == 3
+                if beat { drum(mut d, when, 46.0, 0.24, if full { 0.98 } else { 0.80 }, 0.5, 0.18) }
+                if k == 14 && full { drum(mut d, when, 46.0, 0.16, 0.6, 0.5, 0.1) }
+                if k % 8 == 4 { clap(mut d, when, if full { 1.0 } else { 0.55 }) }
+                hat(mut d, when, (if k % 4 == 2 { 0.50 } else { 0.20 }) * (if full { 1.0 } else { 0.6 }), if k % 4 == 2 { 26.0 } else { 80.0 }, 0.6)
+                if !beat { growl(mut d, when, step * 0.92, ROOTS[c] * (if k == 11 || k == 15 { 2.0 } else { 1.0 }), if full { 0.36 } else { 0.25 }, if full { 0.42 } else { 0.13 }) }
+                if full && (k == 0 || k == 3 || k == 6 || k == 10 || k == 13) { stab(mut d, when, CHORDS[c], step * 1.3, 0.060, 0.42) }
+                if !full && (k == 0 || k == 6) { stab(mut d, when, CHORDS[c], step * 2.6, 0.026, 0.16) }
+                let note = if bar % 2 == 0 { tune[k] } else { reply[k] }
+                if note > 0.0 && (full || bar % 4 > 1) { plip(mut d, drop, when, note, if full { 0.24 } else { 0.12 }, if k % 2 == 0 { 0.25 } else { 0.76 }) }
+            } else if e == 4 {
+                if k % 8 == 0 { growl(mut d, when, FILM_BEAT * 1.8, ROOTS[c], 0.36, 0.22) }
+                if k == 8 { clap(mut d, when, 0.8) }
+                if k == 0 || k == 6 || k == 10 { drum(mut d, when, 46.0, 0.24, 0.80, 0.5, 0.2) }
+                if k % 2 == 0 { hat(mut d, when, 0.20, 70.0, 0.6) }
+                if k == 0 { stab(mut d, when, CHORDS[c], FILM_BEAT * 3.0, 0.034, 0.16) }
+            } else if beat && when < 116.0 && when > 40.0 {
+                hat(mut d, when, 0.20, 60.0, 0.6)
             }
-            if !count {
-                if k % 4 == 0 { drum(mut d, when, 46.0, 0.24, 0.98, 0.5, 0.18) }
-                if k == 14 && !talk { drum(mut d, when, 46.0, 0.16, 0.6, 0.5, 0.1) }
-                if k % 8 == 4 { clap(mut d, when, if talk { 0.45 } else { 1.0 }) }
-                hat(mut d, when, if k % 4 == 2 { 0.50 } else { 0.20 }, if k % 4 == 2 { 26.0 } else { 80.0 }, 0.6)
-                // The bass answers the kick.
-                if k % 4 != 0 { growl(mut d, when, step * 0.92, ROOTS[c] * (if k == 11 || k == 15 { 2.0 } else { 1.0 }), if talk { 0.24 } else { 0.36 }, if talk { 0.10 } else { 0.42 }) }
-                if !talk && (k == 0 || k == 3 || k == 6 || k == 10 || k == 13) { stab(mut d, when, CHORDS[c], step * 1.3, 0.060, 0.42) }
-            } else {
-                // The numbers start half a bar in.
-                let k = (k + 8) % 16
-                // Half time: each number gets the whole room.
-                if k == 0 { growl(mut d, when, FILM_BEAT * 3.6, ROOTS[c], 0.42, 0.30) }
-                if k == 8 { clap(mut d, when, 1.0) }
-                if k == 6 || k == 10 || k == 11 { drum(mut d, when, 46.0, 0.24, 0.85, 0.5, 0.2) }
-                if k % 2 == 0 { hat(mut d, when, 0.24, 70.0, 0.6) }
-                if k == 0 { stab(mut d, when, CHORDS[c], FILM_BEAT * 3.0, 0.060, 0.30) }
-            }
-            if tune[k] > 0.0 { plip(mut d, drop, when, tune[k], if talk { 0.10 } else { 0.24 }, if k % 2 == 0 { 0.25 } else { 0.76 }) }
         }
     }
 
-    // Hits and passes on the cuts.
+    // The climb into the burst: rolling drums, noise, then nothing at all.
+    impact(mut d, 0.0, 0.45)
+    riser(mut d, 19.2, 21.28, 0.62)
+    for k in 0..18u64 {
+        let u = k.to_f32() / 18.0
+        drum(mut d, 19.6875 + 1.6 * (1.0 - (1.0 - u) * (1.0 - u)), 78.0 + 60.0 * u, 0.12, 0.25 + 0.42 * u, 0.5, 0.2)
+    }
     impact(mut d, FILM_BURST, 1.0)
-    for at in [11.25f32, 15.9375, 17.34375, 18.75] { impact(mut d, at, 0.55) }
-    for k in 0..3u64 { impact(mut d, 21.5625 + 1.875 * k.to_f32(), 0.85) }
+    for at in [4.21875f32, 8.4375, 16.875, 37.96875, 52.5, 70.78125, 104.0625] { impact(mut d, at, 0.45) }
+    impact(mut d, FILM_NUMBERS[0], 0.7)
+    for k in 1..4u64 { impact(mut d, FILM_NUMBERS[k], 0.8) }
     let side = false
-    for at in [1.875f32, 7.5, 9.609, 10.3125, 11.25, 15.0, 17.34, 18.75, 19.6875, 20.625, 21.5625, 27.1875] {
-        whoosh(mut d, at, 0.55, side)
+    for at in [8.4375f32, 13.125, 14.53125, 25.3125, 28.59375, 31.40625, 36.09375, 37.96875, 49.6875, 58.125, 62.34375, 64.6875, 70.78125, 74.53125, 78.28125, 80.625, 82.5, 93.28125, 107.34375, 110.625, 114.375, 132.1875] {
+        whoosh(mut d, at, 0.42, side)
         side = !side
     }
-    stab(mut d, FILM_DROPS[0], CHORDS[0], 1.7, 0.034, 0.10)
-    // Hands: the shortcut, typing, a click, the key that says yes.
-    for at in [5.42f32, 9.70, 12.05, 13.80, 18.72, 19.66, 20.60] { tap(mut d, at, 0.7, 0.5) }
-    tap(mut d, 15.93, 1.3, 0.5)
-    typing(mut d, 10.33, 10.9, 0.45)
-    typing(mut d, 13.9, 14.7, 0.22)
+    // A clock running while nobody looks.
+    for k in 0..15u64 { hat(mut d, 14.7 + k.to_f32() * 0.1171875, 0.55, 150.0, if k % 2 == 0 { 0.4 } else { 0.6 }) }
+    // Hands on keys, and clicks.
+    for at in [26.25f32, 36.28, 31.3, 64.6, 39.1, 41.25, 78.25, 80.6, 83.65] { tap(mut d, at, 0.8, 0.5) }
+    tap(mut d, 52.49, 1.3, 0.5)
+    typing(mut d, 13.5, 14.5, 0.30)
+    typing(mut d, 36.6, 37.5, 0.45)
+    typing(mut d, 41.4, 43.0, 0.18)
+    typing(mut d, 128.9, 129.9, 0.30)
 
-    // Home.
-    riser(mut d, 26.4, 28.02, 0.42)
-    for k in 0..6u64 { drum(mut d, 27.1875 + k.to_f32() * step, 90.0, 0.12, 0.35 + 0.07 * k.to_f32(), 0.5, 0.2) }
+    // The name.
+    riser(mut d, 116.0, 118.0, 0.5)
+    for k in 0..12u64 { drum(mut d, 116.71875 + k.to_f32() * step, 80.0 + 4.0 * k.to_f32(), 0.12, 0.24 + 0.04 * k.to_f32(), 0.5, 0.2) }
     impact(mut d, FILM_TITLE, 1.0)
-    stab(mut d, FILM_TITLE, [130.81, 261.63, 392.0, 622.25], 3.4, 0.085, 0.34)
-    growl(mut d, FILM_TITLE, 2.4, 65.41, 0.36, 0.25)
-    for k in 0..4u64 { plip(mut d, drop, FILM_TITLE + FILM_BEAT * (1.0 + 0.75 * k.to_f32()), [523.25f32, 783.99, 932.33, 1046.5][k], 0.30, 0.35 + 0.1 * k.to_f32()) }
-    // The lid shuts.
-    drum(mut d, 29.72, 70.0, 0.12, 0.6, 0.5, 0.3)
-    tap(mut d, 29.72, 1.2, 0.5)
+    // The lid shuts; one chord hangs over the last line; then the notch calls.
+    stab(mut d, FILM_LID, [130.81, 261.63, 392.0, 622.25], 3.0, 0.050, 0.16)
+    drum(mut d, FILM_LID + 1.5, 70.0, 0.14, 0.8, 0.5, 0.35)
+    tap(mut d, FILM_LID + 1.5, 1.3, 0.5)
+    drum(mut d, FILM_DROPS[3], 40.0, 1.6, 0.7, 0.5, 0.5)
+    stab(mut d, FILM_DROPS[3] + 0.1, [130.81, 196.0, 261.63, 311.13], 2.8, 0.040, 0.12)
     d
 }
 
@@ -354,10 +369,10 @@ pub fn render_score(voice: Vec<f32>) -> (Vec<f32>, Vec<f32>) {
         // The music leans back while someone speaks.
         let loud = std.f32.abs(said)
         talk += (loud - talk) * (if loud > talk { 0.003 } else { 0.00008 })
-        let bed = 1.0 / (1.0 + 5.0 * talk)
+        let bed = 1.0 / (1.0 + 26.0 * talk)
         let fade = std.f32.clamp((FILM_SECS - t) / 1.2, 0.0, 1.0)
-        out_l.push(((d.l[i] + wet_l[i] * 0.35) * bed + said * 1.0) * fade)
-        out_r.push(((d.r[i] + wet_r[i] * 0.35) * bed + said * 1.0) * fade)
+        out_l.push(((d.l[i] + wet_l[i] * 0.35) * bed + said * 0.88) * fade)
+        out_r.push(((d.r[i] + wet_r[i] * 0.35) * bed + said * 0.88) * fade)
     }
     // The app's own notification, as it really sounds.
     let drop = render_drop()

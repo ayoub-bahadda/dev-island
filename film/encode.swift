@@ -3,7 +3,7 @@
 //   dev-island --film | encode sound.wav out.mp4            the film
 //   dev-island --film | encode sound.wav dir 1.5 7.2 …      just those seconds, as PNG
 //
-// Each frame on stdin is 13 floats (see `camera` in src/film.blood), the Mac's screen and the titles
+// Each frame on stdin is 14 floats (see `camera` in src/film.blood), the Mac's screen and the titles
 // over the picture, both raw BGRA.
 import AVFoundation
 import AppKit
@@ -148,6 +148,19 @@ lid.addChildNode(leak)
 let spill = lamp(.omni, NSColor(red: 1, green: 0.62, blue: 0.62, alpha: 1), SCNVector3(0, 9, 7))
 lid.addChildNode(spill)
 
+/// What the closed Mac shows when an agent calls: a red line where the notch is.
+let slit = SCNBox(width: 4.6, height: 0.16, length: 0.1, chamferRadius: 0.05)
+let slitInk = SCNMaterial()
+slitInk.lightingModel = .constant
+slitInk.diffuse.contents = NSColor(red: 1, green: 0.10, blue: 0.20, alpha: 1)
+slitInk.diffuse.intensity = 2.5
+slit.materials = [slitInk]
+let calling = SCNNode(geometry: slit)
+calling.position = SCNVector3(0, 0.02, 22.28)
+scene.rootNode.addChildNode(calling)
+let glow = lamp(.omni, NSColor(red: 1, green: 0.06, blue: 0.14, alpha: 1), SCNVector3(0, 0.9, 24.4))
+scene.rootNode.addChildNode(glow)
+
 let eye = SCNNode()
 let cam = SCNCamera()
 cam.zNear = 0.3; cam.zFar = 600
@@ -199,15 +212,25 @@ func pose(_ v: [Float]) {
     eye.position = from
     eye.look(at: to, up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
     eye.localRotate(by: SCNQuaternion(0, 0, sin(f[5] * .pi / 360), cos(f[5] * .pi / 360)))
+    if f[13] > 0 {
+        // Low, in front of the closed Mac.
+        let u = f[13]
+        eye.position = SCNVector3(-7 + 7 * u, 5.0, 66 - 7 * u)
+        eye.look(at: SCNVector3(0, 3.6, 22), up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
+    }
     cam.fieldOfView = f[6]
     cam.projectionDirection = .vertical
-    cam.focusDistance = f[2]
+    cam.focusDistance = f[13] > 0 ? 42 : f[2]
     // Close shots are shallow; the whole Mac is sharp.
     cam.fStop = f[2] < 20 ? 1.6 + f[2] * 0.12 : 16
     sweep.position.x = -22 + 44 * f[8]
     sweep.light!.intensity = 2600 * sin(.pi * min(max(f[8], 0), 1)) + 260
     screenInk.multiply.contents = NSColor(white: 0.03 + 0.97 * f[9], alpha: 1)
-    leak.light!.intensity = 5200 * f[11]
+    let shut = f[7] < -80
+    leak.light!.intensity = shut ? 0 : 5200 * f[11]
+    glow.light!.intensity = shut ? 9000 * f[11] : 0
+    calling.isHidden = !shut
+    calling.opacity = min(f[11], 1)
     spill.light!.intensity = 90 * f[9] * max(0, cos(max(0, -f[7]) * .pi / 180))
     cam.bloomIntensity = 0.35 + 0.9 * min(f[11], 1.2)
     SCNTransaction.commit()
@@ -261,10 +284,10 @@ func fill(_ p: UnsafeMutableRawPointer, _ n: Int) -> Bool {
 }
 let screenBytes = UnsafeMutableRawPointer.allocate(byteCount: SW * SH * 4, alignment: 16)
 let titleBytes = UnsafeMutableRawPointer.allocate(byteCount: W * H * 4, alignment: 16)
-var head = [Float](repeating: 0, count: 13)
+var head = [Float](repeating: 0, count: 14)
 
 func next() -> Bool {
-    guard head.withUnsafeMutableBytes({ fill($0.baseAddress!, 52) }), fill(screenBytes, SW * SH * 4), fill(titleBytes, W * H * 4) else { return false }
+    guard head.withUnsafeMutableBytes({ fill($0.baseAddress!, 56) }), fill(screenBytes, SW * SH * 4), fill(titleBytes, W * H * 4) else { return false }
     return true
 }
 func load() {
@@ -279,7 +302,7 @@ if !stills.isEmpty {
         // SceneKit needs a frame or two before its effects settle.
         if t >= stills[k] - 0.05 { load(); pose(head) ; let img = render(t, head[10], head[12])
             if t >= stills[k] {
-                try! ci.writePNGRepresentation(of: img, to: URL(fileURLWithPath: "\(args[2])/\(String(format: "%05.2f", stills[k])).png"), format: .BGRA8, colorSpace: space)
+                try! ci.writePNGRepresentation(of: img, to: URL(fileURLWithPath: "\(args[2])/\(String(format: "%06.2f", stills[k])).png"), format: .BGRA8, colorSpace: space)
                 k += 1
             }
         }
@@ -295,7 +318,7 @@ writer.shouldOptimizeForNetworkUse = true
 let video = AVAssetWriterInput(mediaType: .video, outputSettings: [
     AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: W, AVVideoHeightKey: H,
     AVVideoColorPropertiesKey: [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2, AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2, AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2],
-    AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 16_000_000, AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel, AVVideoMaxKeyFrameIntervalKey: 60],
+    AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 5_200_000, AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel, AVVideoMaxKeyFrameIntervalKey: 60],
 ])
 video.expectsMediaDataInRealTime = false
 let pixels = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video, sourcePixelBufferAttributes: [

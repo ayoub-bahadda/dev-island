@@ -6,7 +6,7 @@ pub const DESK_W: f32 = 1200.0
 pub const DESK_H: f32 = 780.0
 
 /// What is on the desktop now.
-@derive(Copy) pub struct Desktop {
+pub struct Desktop {
     /// Pointer tip.
     x: f32 = 0.0
     y: f32 = 0.0
@@ -19,6 +19,10 @@ pub const DESK_H: f32 = 780.0
     /// Lines the terminal has printed.
     lines: u64 = 0
     monitor: bool = false
+    /// The story of the forgotten tab: 0 not told, 1 an agent starts, 2 it is behind the editor,
+    /// 3 it has been waiting all along.
+    tale: u64 = 0
+    clock: str = "16:42"
     wall: ui.ImageId = ui.ImageId.none()
 }
 
@@ -76,7 +80,7 @@ priv fn glyph(key: str, name: str, size: f32, hex: u32, a: f32, mut v: ui.View<M
     v.icon_styled(key, name, ui.Size { w: size, h: size }, ui.IconSpec { weight: 1u8 }, v.style(ui.Style { color: .Some(rgb(hex, a)) }))
 }
 
-priv enum Pane { Editor, Terminal, Monitor }
+priv enum Pane { Editor, Terminal, Tabs, Monitor }
 
 /// A window with its title bar and buttons.
 priv fn window(key: str, title: str, pane: Pane, d: Desktop, x: f32, y: f32, w: f32, h: f32, front: bool, mut v: ui.View<Msg>) {
@@ -96,6 +100,7 @@ priv fn window(key: str, title: str, pane: Pane, d: Desktop, x: f32, y: f32, w: 
             match pane {
                 .Editor => editor_body(d, mut v)
                 .Terminal => terminal_body(d, mut v)
+                .Tabs => tabs_body(d, mut v)
                 .Monitor => monitor_body(mut v)
             }
         }
@@ -181,6 +186,41 @@ priv fn terminal_body(d: Desktop, mut v: ui.View<Msg>) {
     }
 }
 
+priv const TABS: [str; 6] = ["zsh", "server", "tests", "agent", "logs", "notes"]
+priv const RUN: [str; 8] = [
+    "> why did checkout get slower this week?", "", "  read src/checkout/cart.ts", "  read src/checkout/total.ts", "  bash git log --since=monday -- checkout",
+    "", "  Run this command?", "  npm run profile -- checkout",
+]
+
+/// A terminal full of tabs, with an agent in one of them.
+priv fn tabs_body(d: Desktop, mut v: ui.View<Msg>) {
+    v.col("tabs", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(0x0c0b0bu32, 1.0)) }) }) { mut v =>
+        v.row("strip", ui.Box { h: .Fixed { pt: 28.0 }, style: v.style(ui.Style { bg: .Some(rgb(0x1b1a1au32, 1.0)) }) }) { mut v =>
+            for i in 0..TABS.len() {
+                let on = i == 3
+                v.row_ix(i, ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: if on { .Some(rgb(0x0c0b0bu32, 1.0)) } else { .None }, border_w: 0.5, border: .Some(rgb(0xffffffu32, 0.07)) }) }) { mut v =>
+                    v.text("t", TABS[i], sans(11.5, ui.FACE_MEDIUM, 0xffffffu32, if on { 0.95 } else { 0.42 }, mut v))
+                }
+            }
+        }
+        v.col("tty", ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets.xy(18.0, 14.0) }) { mut v =>
+            for i in 0..std.num.min<u64>(d.lines, RUN.len()) {
+                v.row_ix(i, ui.Box { h: .Fixed { pt: 19.0 }, align: .Center }) { mut v =>
+                    v.text("l", RUN[i], code(13.5, if i == 0 || i == 7 { 0xf4efeau32 } else if i == 6 { 0xff6b7eu32 } else { 0x9a948fu32 }, mut v))
+                }
+            }
+            if d.tale == 3 {
+                v.row("ask", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 10.0 }) { mut v =>
+                    v.text("q", "  y/n", code(20.0, 0xffffffu32, mut v))
+                    v.rect("caret", ui.Box { w: .Fixed { pt: 11.0 }, h: .Fixed { pt: 22.0 }, style: v.style(ui.Style { bg: .Some(rgb(0xff4258u32, 1.0)) }) })
+                    v.space()
+                    v.text("w", "waiting for 20 min", code(13.5, 0xff6b7eu32, mut v))
+                }
+            }
+        }
+    }
+}
+
 /// Only measured numbers: the island idle on a MacBook Pro with M5.
 priv fn monitor_body(mut v: ui.View<Msg>) {
     v.col("am", ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, 0.0) }) { mut v =>
@@ -206,14 +246,14 @@ priv fn monitor_row(key: str, name: str, cpu: str, mem: str, hot: bool, head: bo
 }
 
 /// The menu bar, minus the notch.
-priv fn menu_bar(mut v: ui.View<Msg>) {
+priv fn menu_bar(clock: str, mut v: ui.View<Msg>) {
     v.row("menu", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 17.0, pad: ui.Insets { left: 18.0, right: 14.0, top: 0.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(rgb(0x000000u32, 0.30)) }) }) { mut v =>
         glyph("me", "command", 13.0, 0xffffffu32, 0.95, mut v)
         v.text("app", "Editor", sans(13.0, ui.FACE_BOLD, 0xffffffu32, 0.96, mut v))
         for name in ["File", "Edit", "View", "Go", "Window", "Help"] { v.text(name, name, sans(13.0, ui.FACE_MEDIUM, 0xffffffu32, 0.90, mut v)) }
         v.space()
         for name in ["battery.75percent", "wifi", "magnifyingglass", "switch.2"] { glyph(name, name, 15.0, 0xffffffu32, 0.92, mut v) }
-        v.text("clock", "Thu 24 Dec  16:42", sans(13.0, ui.FACE_MEDIUM, 0xffffffu32, 0.94, mut v))
+        v.text("clock", "Thu 24 Dec  ${clock}", sans(13.0, ui.FACE_MEDIUM, 0xffffffu32, 0.94, mut v))
     }
 }
 
@@ -256,12 +296,17 @@ pub fn desktop(d: Desktop, mut v: ui.View<Msg>) {
         v.image("wall", ui.Size { w: DESK_W, h: DESK_H }, d.wall)
         if d.monitor {
             window("mon", "Activity Monitor", .Monitor, d, 330.0, 220.0, 540.0, 300.0, true, mut v)
+        } else if d.tale > 0 {
+            let away = d.tale == 2
+            if !away { window("edit", "scene.blood", .Editor, d, 96.0, 74.0, 720.0, 540.0, false, mut v) }
+            window("tabs", "Terminal", .Tabs, d, 390.0, 210.0, 640.0, 330.0, !away, mut v)
+            if away { window("edit", "scene.blood", .Editor, d, 96.0, 74.0, 860.0, 560.0, true, mut v) }
         } else {
             window("edit", "scene.blood", .Editor, d, 96.0, 74.0, 720.0, 540.0, true, mut v)
             window("term", "dev-island", .Terminal, d, d.term_x, d.term_y, 420.0, 246.0, false, mut v)
         }
         dock(mut v)
-        menu_bar(mut v)
+        menu_bar(d.clock, mut v)
     }
 }
 
