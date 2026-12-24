@@ -18,7 +18,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Blood
         run: |
@@ -28,7 +28,7 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Cache Blood packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/blood/pkgs
           key: blood-pkgs-${{ hashFiles('package.lock') }}
@@ -48,7 +48,7 @@ jobs:
       - name: Build app
         run: make dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dev-island-macos-arm64
           path: build/*.zip
