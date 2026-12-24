@@ -392,7 +392,7 @@ pub fn main() -> u8 {
         let mode = if args.is_empty() { "" } else { args[0].clone() }
         if mode == "--docs" && args.len() == 2 { return run_docs(args[1]) }
         if mode == "--film" { return run_film("", []) }
-        if mode == "--film-score" && args.len() == 2 { return run_score(args[1]) }
+        if mode == "--film-score" && args.len() == 3 { return run_score(args[1], args[2]) }
         if mode == "--film-stills" && args.len() > 2 {
             let at: Vec<f32> = []
             for a in args.slice(2, args.len()) { at.push((std.num.parse_f64(a) catch { std.Malformed { .. } => 0.0 }).to_f32()) }
