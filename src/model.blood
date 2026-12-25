@@ -121,6 +121,10 @@ pub enum Msg {
     Older
     Newer
     Copy(u64)
+    /// Switches between the answer and the files changed for it.
+    Files
+    /// Opens a file of the exchange on screen in the text editor.
+    OpenFile(u64)
     /// Carries the conversation on in a terminal.
     Terminal(u64)
     LoginItem
@@ -175,6 +179,8 @@ pub struct Fx {
     /// Processes to end.
     end: Vec<i32> = []
     copy: str = ""
+    /// File to show in the text editor.
+    edit: str = ""
     /// Agent to hand to a terminal (0 none).
     terminal: u64 = 0
     login_item: bool = false
@@ -201,6 +207,8 @@ pub struct Island {
     sel: u64 = 0
     /// Exchanges back from the newest.
     back: u64 = 0
+    /// The changed files are on screen instead of the answer.
+    files: bool = false
     /// Agent whose news shows below the closed strip (0 none).
     notice: u64 = 0
     notice_until: u64 = 0
@@ -572,6 +580,21 @@ priv fn start_task(mut s: Island) {
     s.page = .Agent
 }
 
+/// The files changed in the exchange on screen.
+pub fn changed(s: Island) -> Vec<Change> {
+    let .Some(i) = agent_ix(s, s.sel) else { return [] }
+    let n = s.agents[i].turns.len()
+    if s.back >= n { return [] }
+    s.agents[i].turns[n - 1 - s.back].files.clone()
+}
+
+/// `path` as read from the agent's folder `dir`, or from the home folder.
+pub fn near(path: str, dir: str, home: str) -> str {
+    if !dir.is_empty() && path.starts_with("${dir}/") { return path[dir.len() + 1..path.len()].clone() }
+    if !home.is_empty() && path.starts_with("${home}/") { return "~${path[home.len()..path.len()]}" }
+    path.clone()
+}
+
 /// Tells the user, below the closed strip, that an agent finished or needs them.
 pub fn notify(mut s: Island, id: u64) {
     if s.open { return }
@@ -629,6 +652,7 @@ priv fn submit(mut s: Island) {
     s.agents[i].settled = false
     s.agents[i].turns.push(Turn { you: text.clone() })
     s.back = 0
+    s.files = false
     send(mut s, s.sel, prompt_line(text, steer))
     s.reply.set("")
 }
@@ -689,6 +713,7 @@ priv fn open_now(mut s: Island, held: bool) {
     s.open = true
     s.big = true
     s.held = held
+    s.files = false
     s.fx.refresh = true
     if s.hub.models.is_empty() { s.fx.hub = true }
     s.quitting = false
@@ -734,6 +759,7 @@ priv fn go(mut s: Island, page: Page, mut cmds: ui.Cmds<Msg>) {
         s.hub.ask = .None
     }
     s.page = page
+    s.files = false
     if page == .Accounts {
         s.hub.note = ""
         s.fx.hub = true
@@ -773,6 +799,12 @@ pub fn update(mut s: Island, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Pipe => {}
         .NoticeGone(id) => { if s.notice == id && s.notice_out { s.notice = 0 } }
+        .Files => s.files = !s.files
+        .OpenFile(i) => {
+            let list = changed(s)
+            // A deleted file has nothing to open.
+            if i < list.len() && list[i].how != "delete" { s.fx.edit = list[i].path.clone() }
+        }
         .Older => { if agent_ix(s, s.sel) is .Some(i) { if s.back + 1 < s.agents[i].turns.len() { s.back += 1 } } }
         .Newer => { if s.back > 0 { s.back -= 1 } }
         .Copy(id) => {
@@ -836,6 +868,10 @@ pub fn update(mut s: Island, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.open && s.page == .Agent { cmds.focus(reply_field()) }
         }
         .Back => {
+            if s.page == .Agent && s.files {
+                s.files = false
+                return
+            }
             match s.page {
                 .Agent | .Accounts | .Folders | .Models => go(mut s, .Agents, mut cmds)
                 _ => { if s.open { close_now(mut s, mut cmds) } }

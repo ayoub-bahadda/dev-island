@@ -4,8 +4,18 @@ namespace dev_island
 
 @derive(Copy, Eq) pub enum Stage { Starting, Working, Asking, Done, Stopped, Failed }
 
-/// One exchange: what you asked, and everything the agent said back.
-@derive(std.Json, Eq) pub struct Turn { you: str = "", reply: str = "" }
+/// A file an agent changed during one exchange.
+@derive(std.Json, Eq) pub struct Change {
+    path: str = ""
+    /// Lines added and removed, over all its edits.
+    added: u64 = 0
+    removed: u64 = 0
+    /// What happened last: `edit`, `write` (the whole file at once) or `delete`.
+    how: str = "edit"
+}
+
+/// One exchange: what you asked, everything the agent said back, and the files it changed.
+@derive(std.Json, Eq) pub struct Turn { you: str = "", reply: str = "", files: Vec<Change> = [] }
 
 pub struct Agent {
     /// Stable for the island's lifetime; `slot` is the process behind it (-1 once gone).
@@ -85,8 +95,8 @@ pub fn omp_command(model: str, ask_first: bool, session: str) -> str {
 /// The helper that lists models and signs in keeps no session.
 pub fn hub_command() -> str { "${omp_command("", true, "")} --no-session" }
 
-/// Only the events the island draws. Tool results and full transcripts stay in omp.
-pub const FILTER_LINE: str = "{\"type\":\"set_event_filter\",\"events\":[\"agent_start\",\"message_update\",\"tool_execution_start\"],\"messageUpdates\":\"delta\"}\n{\"type\":\"get_state\"}\n"
+/// Only the events the island draws. Of tool results it keeps which files changed; transcripts stay in omp.
+pub const FILTER_LINE: str = "{\"type\":\"set_event_filter\",\"events\":[\"agent_start\",\"message_update\",\"tool_execution_start\",\"tool_execution_end\"],\"messageUpdates\":\"delta\"}\n{\"type\":\"get_state\"}\n"
 pub const ABORT_LINE: str = "{\"type\":\"abort\"}\n"
 pub const HUB_LINES: str = "{\"type\":\"set_event_filter\",\"events\":[]}\n{\"type\":\"get_login_providers\"}\n{\"type\":\"get_model_picker\",\"limit\":12}\n"
 
@@ -146,6 +156,52 @@ priv fn failure(c: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
     ""
 }
 
+/// Changed files kept per exchange.
+priv const FILES_CAP: u64 = 200
+
+/// Adds what happened to one file to the exchange in progress.
+priv fn note_change(mut a: Agent, move new: Change) {
+    let n = a.turns.len()
+    if n == 0 || !new.path.starts_with("/") { return }
+    for i in 0..a.turns[n - 1].files.len() {
+        if a.turns[n - 1].files[i].path != new.path { continue }
+        a.turns[n - 1].files[i].added += new.added
+        a.turns[n - 1].files[i].removed += new.removed
+        a.turns[n - 1].files[i].how = new.how.clone()
+        return
+    }
+    if a.turns[n - 1].files.len() < FILES_CAP { a.turns[n - 1].files.push(move new) }
+}
+
+/// One file's part of an edit: its path, and a diff whose lines start with `+` or `-`.
+priv fn edited(c: std.json.Cursor) -> Change fails { std.json.Bad } {
+    let out = Change { path: c.str_or("path", "")?, how: if c.str_or("op", "")? == "delete" { "delete" } else { "edit" } }
+    for l in c.str_or("diff", "")?.split("\n") {
+        if l.starts_with("+") { out.added += 1 } else if l.starts_with("-") { out.removed += 1 }
+    }
+    out
+}
+
+/// The files a finished tool call says it changed. What a shell command does to files on its own
+/// is not reported by omp.
+priv fn read_changes(mut a: Agent, c: std.json.Cursor) fails { std.json.Bad } {
+    if c.bool_or("isError", false)? { return }
+    let .Some(result) = c.opt_field("result")? else { return }
+    let .Some(d) = result.opt_field("details")? else { return }
+    match c.str_or("toolName", "")? {
+        "write" => note_change(mut a, Change { path: d.str_or("resolvedPath", "")?, how: "write" })
+        "edit" => {
+            if d.opt_field("perFileResults")? is .Some(each) {
+                let list = each
+                while list.next_elem()? is .Some(one) { note_change(mut a, edited(one)?) }
+            } else {
+                note_change(mut a, edited(d)?)
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Login shells may print a banner before omp starts; a line that isn't an object is that.
 priv fn is_json(line: [u8]) -> bool { line.len() > 0 && line[0] == 123u8 }
 
@@ -174,6 +230,7 @@ priv fn read_line(mut a: Agent, line: [u8]) -> str fails { std.json.Bad } {
             let arg = if c.opt_field("args")? is .Some(args) { tool_arg(args)? } else { "" }
             a.doing = "${c.str_or("toolName", "")?} $arg"
         }
+        "tool_execution_end" => read_changes(mut a, c)?
         "message_update" => {
             let ev = c.field("assistantMessageEvent")?
             match ev.str_or("type", "")? {

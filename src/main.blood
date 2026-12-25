@@ -229,6 +229,11 @@ priv fn effects(mut s: Island, dir: str) needs { std.sys.Clock, std.sys.Process,
         let _ = IslandSys.copy(std.bytes.of_str(s.fx.copy).view_of())
         s.fx.copy = ""
     }
+    if !s.fx.edit.is_empty() {
+        // `-t` always opens a text editor. Plain `open` would run a script the agent wrote.
+        run_now(["open", "-t", s.fx.edit.clone()])
+        s.fx.edit = ""
+    }
     if s.fx.terminal != 0 {
         if agent_ix(s, s.fx.terminal) is .Some(i) { open_terminal(s.agents[i], dir) }
         s.fx.terminal = 0

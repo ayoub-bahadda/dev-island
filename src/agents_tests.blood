@@ -37,6 +37,42 @@ test "a run from ready to done" {
     assert a.stage == .Done && last_reply(a) == "all done" && !a.seen
 }
 
+test "the files an answer changed, from omp's own results" {
+    let s = Island { open: true, page: .Agent, sel: 1, home: "/Users/you" }
+    s.agents.push(new_agent())
+    s.agents[0].stage = .Done
+    let edit = r#"{"type":"tool_execution_end","toolName":"edit","result":{"details":{"diff":" 1|one\n-2|two\n+2|TWO\n+3|x","op":"update","path":"/tmp/a.txt"}},"isError":false}"#
+    let _ = line(mut s.agents[0], edit)
+    let _ = line(mut s.agents[0], edit)
+    // One edit over two files: the totals must not be counted as a third.
+    let _ = line(mut s.agents[0], r#"{"type":"tool_execution_end","toolName":"edit","result":{"details":{"diff":"-1|m\n+1|M\n-1|q","perFileResults":[{"path":"/tmp/b.txt","diff":"-1|m\n+1|M","op":"update"},{"path":"/tmp/c.txt","diff":"-1|q","op":"delete"}]}},"isError":false}"#)
+    let _ = line(mut s.agents[0], r#"{"type":"tool_execution_end","toolName":"write","result":{"details":{"resolvedPath":"/tmp/sub/run.command"}},"isError":false}"#)
+    // Nothing changed here: a failed edit, a read, a shell command, a result without details.
+    let _ = line(mut s.agents[0], r#"{"type":"tool_execution_end","toolName":"edit","result":{"details":{"diff":"","errorKind":"no_match"},"isError":true},"isError":true}"#)
+    let _ = line(mut s.agents[0], r#"{"type":"tool_execution_end","toolName":"read","result":{"details":{"path":"/tmp/z"}},"isError":false}"#)
+    let _ = line(mut s.agents[0], r#"{"type":"tool_execution_end","toolName":"bash","result":{"content":[]},"isError":false}"#)
+    let f = changed(s)
+    assert f.len() == 4 && f[0] == Change { path: "/tmp/a.txt", added: 4, removed: 2 } && f[1] == Change { path: "/tmp/b.txt", added: 1, removed: 1 }
+    assert f[2].how == "delete" && f[3] == Change { path: "/tmp/sub/run.command", how: "write" }
+    press(mut s, Msg.Files)
+    press(mut s, Msg.OpenFile(2))
+    assert s.fx.edit.is_empty()
+    press(mut s, Msg.OpenFile(3))
+    assert s.fx.edit == "/tmp/sub/run.command"
+    // Escape goes to the answer first. A follow-up starts its own list, and the old one stays.
+    press(mut s, Msg.Back)
+    assert !s.files && s.page == .Agent
+    s.reply.set("more")
+    press(mut s, Msg.Submit)
+    assert changed(s).is_empty()
+    press(mut s, Msg.Older)
+    assert changed(s).len() == 4
+    let t = Island {}
+    restore(mut t, std.json.decode<Saved>(std.json.encode(snapshot(s)))?)
+    assert t.agents[0].turns[0].files == f
+    assert near("/tmp/w/a/b.txt", "/tmp/w", "/Users/you") == "a/b.txt" && near("/Users/you/x", "/tmp/w", "/Users/you") == "~/x" && near("/tmp/wide", "/tmp/w", "") == "/tmp/wide"
+}
+
 test "errors and a dead process are told apart" {
     let a = new_agent()
     let _ = line(mut a, r#"{"type":"prompt_result","id":"p","agentInvoked":true,"status":"error","error":{"message":"overloaded","retryable":true}}"#)

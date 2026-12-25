@@ -8,7 +8,7 @@ priv const BANNER_H: f32 = 480.0
 priv const BG_W: u64 = 320
 priv const BG_H: u64 = 120
 
-@derive(Copy, Eq) pub enum Shot { Banner, Empty, Notice, Agents, Voice, Ask, Reply, Music, Accounts, System, Closed }
+@derive(Copy, Eq) pub enum Shot { Banner, Empty, Notice, Agents, Voice, Ask, Reply, Files, Music, Accounts, System, Closed }
 
 pub struct DocState {
     shot: Shot = .Banner
@@ -23,7 +23,7 @@ pub fn demo_island(shot: Shot) -> Island {
     s.open = shot != .Closed && shot != .Notice
     s.big = s.open
     s.page = match shot {
-        .Ask | .Reply => .Agent
+        .Ask | .Reply | .Files => .Agent
         .Music => .Music
         .Accounts => .Accounts
         .System => .System
@@ -64,12 +64,16 @@ pub fn demo_island(shot: Shot) -> Island {
     }
     s.agents = [
         Agent { id: 1, slot: 0, task: "write the release notes", dir: "/Users/you/code/docs", stage: .Done, seen: true, secs: 48
-            turns: [Turn { you: "write the release notes", reply: "## Release notes\nDone, in `CHANGELOG.md` under **2.4.0**:\n\n- 31 merged pull requests, *grouped* by feature, fix and internals\n- one breaking change: `/v1/orders` now needs a region\n\n```sh\ncurl api.shop.dev/v1/orders?region=eu\n```\nWant the [announcement](https://shop.dev) drafted too?" }], session: "x" },
+            turns: [Turn { you: "write the release notes", reply: "## Release notes\nDone, in `CHANGELOG.md` under **2.4.0**:\n\n- 31 merged pull requests, *grouped* by feature, fix and internals\n- one breaking change: `/v1/orders` now needs a region\n\n```sh\ncurl api.shop.dev/v1/orders?region=eu\n```\nWant the [announcement](https://shop.dev) drafted too?", files: [
+                Change { path: "/Users/you/code/docs/CHANGELOG.md", added: 46, removed: 2 }, Change { path: "/Users/you/code/docs/guides/regions.md", how: "write" }
+                Change { path: "/Users/you/code/docs/src/version.ts", added: 1, removed: 1 }, Change { path: "/Users/you/code/docs/guides/old-orders.md", how: "delete" }
+            ] }], session: "x" },
         Agent { id: 2, slot: 1, task: "find why checkout is slow", dir: "/Users/you/code/shop-web", stage: .Working, secs: 192, doing: "bash npm run profile -- checkout" },
         Agent { id: 3, slot: 2, task: "migrate orders to postgres 17", dir: "/Users/you/code/shop-api", stage: .Asking, secs: 305, doing: "ask"
             ask: .Some(choice_dialog("q", "Allow tool: bash\nCommand: pg_upgrade --check --link", ["Approve", "Approve bash for this session", "Deny"], .Value, true)) },
     ]
-    s.sel = if shot == .Reply { 1 } else { 3 }
+    s.files = shot == .Files
+    s.sel = if shot == .Reply || shot == .Files { 1 } else { 3 }
     if shot == .Closed { s.agents[2].stage = .Working }
     if shot == .Notice {
         s.notice = 1
@@ -138,6 +142,7 @@ priv fn shot_file(shot: Shot) -> str {
         .Agents => "island-agents.png"
         .Ask => "island-ask.png"
         .Reply => "island-reply.png"
+        .Files => "island-files.png"
         .Music => "island-music.png"
         .Accounts => "island-accounts.png"
         .System => "island-system.png"
@@ -148,15 +153,10 @@ priv fn shot_file(shot: Shot) -> str {
     }
 }
 
-fn docs_shell(d: DocState, mut sh: ui.app.Shell<Win, Msg>) {
-    let (w, h) = shot_size(d.shot)
-    sh.window_with(Win.Island, "Dev Island docs", ui.app.WindowSpec { kind: .OverlayHud { size: ui.app.Size.new(w, h) } })
-}
-
-fn docs_draw(id: Win, d: DocState, mut v: ui.View<Msg>) {
+fn docs_draw(d: DocState, mut v: ui.View<Msg>) {
     match d.shot {
         .Banner => banner(d, mut v)
-        _ => draw(id, d.island, mut v)
+        _ => draw(Win.Island, d.island, mut v)
     }
 }
 
@@ -189,7 +189,8 @@ priv fn after(shot: Shot) -> Option<Shot> {
         .Agents => .Some(.Voice)
         .Voice => .Some(.Ask)
         .Ask => .Some(.Reply)
-        .Reply => .Some(.Music)
+        .Reply => .Some(.Files)
+        .Files => .Some(.Music)
         .Music => .Some(.Accounts)
         .Accounts => .Some(.System)
         .System => .Some(.Closed)
@@ -197,76 +198,50 @@ priv fn after(shot: Shot) -> Option<Shot> {
     }
 }
 
-/// Renders the images into `dir`. Returns 0 once all are written.
+/// Frames given to each shot, at 60 a second, for its springs to settle.
+priv const SETTLE: u64 = 90
+
+/// Renders the images into `dir`, offscreen at Retina scale whatever display is connected. Returns
+/// 0 once all are written.
 pub fn run_docs(dir: str, tint: Tint) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
-    let d = DocState { island: demo_island(.Banner) }
-    d.island.tint = tint
-    let r = ui.app.Runner.open<Win, Msg>()
-    defer r.close()
     let bg_px: Vec<u8> = []
     blood(mut bg_px, tint, BG_W, BG_H, banner_blobs().view_of(), 0, 0)
-    let scene_px: Vec<u8> = []
-    render_scene(mut scene_px, tint, panel_shot(panel_h(d.island) / GRAIN), d.island.flow, 0.0, 0.0)
     let drop_px: Vec<u8> = []
     blood(mut drop_px, tint, DROP_N, DROP_N, drop_blobs().view_of(), 0, 0)
-    let uploaded = false
-    let turns: u64 = 0
-    while r.next(mut d, docs_shell, docs_draw, { mut _st, move _m, mut _cmds => }) {
-        turns += 1
-        if !r.is_open(Win.Island) { continue }
-        if !uploaded {
-            let bg = ui.ImageId.none()
-            let scene = ui.ImageId.none()
-            let drop = ui.ImageId.none()
-            let art = ui.ImageId.none()
-            let ink = ui.ImageId.none()
-            let hatch = ui.ImageId.none()
-            let _ = r.with_window(Win.Island) { mut sh =>
-                bg = sh.upload_image(bg_px.view_of(), BG_W, BG_H)
-                scene = sh.upload_image(scene_px.view_of(), SCENE_W, SCENE_H)
-                drop = sh.upload_image(drop_px.view_of(), DROP_N, DROP_N)
-                art = sh.upload_image(demo_cover(tint).view_of(), ART_N, ART_N)
-                ink = sh.upload_image(bar_ink(tint).view_of(), BAR_W, BAR_H)
-                hatch = sh.upload_image(bar_hatch().view_of(), BAR_W, BAR_H)
-            }
-            d.bg = bg
-            d.island.tex_scene = scene
-            d.island.tex_drop = drop
-            d.island.tex_art = art
-            d.island.tex_ink = ink
-            d.island.tex_hatch = hatch
-            uploaded = true
-            turns = 0
+    let scene_px: Vec<u8> = []
+    let shot = Shot.Banner
+    loop {
+        let d = DocState { shot, island: demo_island(shot) }
+        d.island.tint = tint
+        let (w, h) = shot_size(shot)
+        let sh = ui.Window.open(w, h, "Dev Island docs", .Dark, .Headless {})
+        defer sh.close()
+        if !sh.is_open() {
+            std.sys.Stdio.eprintln("dev-island: no offscreen renderer")
+            return 2u8
         }
-        r.invalidate_all()
-        r.wake_now()
-        // Let springs settle (the closed shot follows an open one).
-        if turns < 90 { continue }
-        let ok = false
-        let path = "${dir}/${shot_file(d.shot)}"
-        let _ = r.with_window(Win.Island) { mut sh => ok = sh.screenshot(path) }
-        if !ok {
-            if turns > 900 {
-                std.sys.Stdio.eprintln("dev-island: could not render ${path}")
-                return 4u8
-            }
-            continue
-        }
-        std.sys.Stdio.eprintln("wrote ${path}")
-        let .Some(shot) = after(d.shot) else { return 0u8 }
-        d.shot = shot
-        let next = demo_island(shot)
-        next.tint = tint
-        next.tex_scene = d.island.tex_scene
-        next.tex_drop = d.island.tex_drop
-        next.tex_art = d.island.tex_art
-        next.tex_ink = d.island.tex_ink
-        next.tex_hatch = d.island.tex_hatch
-        d.island = move next
         // Each page is a different height, and the blood sits in the middle of it.
         render_scene(mut scene_px, tint, panel_shot(panel_h(d.island) / GRAIN), d.island.flow, 0.0, 0.0)
-        let _ = r.with_window(Win.Island) { mut sh => d.island.tex_scene = sh.upload_image(scene_px.view_of(), SCENE_W, SCENE_H) }
-        turns = 0
+        d.bg = sh.upload_image(bg_px.view_of(), BG_W, BG_H)
+        d.island.tex_scene = sh.upload_image(scene_px.view_of(), SCENE_W, SCENE_H)
+        d.island.tex_drop = sh.upload_image(drop_px.view_of(), DROP_N, DROP_N)
+        d.island.tex_art = sh.upload_image(demo_cover(tint).view_of(), ART_N, ART_N)
+        d.island.tex_ink = sh.upload_image(bar_ink(tint).view_of(), BAR_W, BAR_H)
+        d.island.tex_hatch = sh.upload_image(bar_hatch().view_of(), BAR_W, BAR_H)
+        let scene = ui.Scene.open<Msg>(1024, w, h)
+        for n in 0..SETTLE {
+            scene.input_with(mut d, ui.Input.Tick { now_ns: 1000000000 + n * 1000000000 / 60 }, docs_draw, |mut _d, move _m, move c| c)
+            scene.invalidate()
+            let kind = scene.step_host_with(d, mut sh, docs_draw)
+            let _ = sh.present_offscreen(mut scene, kind, true)
+        }
+        let path = "${dir}/${shot_file(shot)}"
+        if !sh.screenshot(path) {
+            std.sys.Stdio.eprintln("dev-island: could not render ${path}")
+            return 4u8
+        }
+        std.sys.Stdio.eprintln("wrote ${path}")
+        let .Some(next) = after(shot) else { return 0u8 }
+        shot = next
     }
-    0u8
 }

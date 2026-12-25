@@ -24,6 +24,7 @@ typedef struct {
     char *buf;
     size_t len, cap, scanned;
     int eof;
+    int skip; // inside a line past MAX_LINE, which is dropped
 } Agent;
 
 static Agent agents[MAX_AGENTS];
@@ -127,16 +128,26 @@ int32_t island_agent_fd(int32_t slot) {
 }
 
 // Length of the next complete line including its newline, 0 when none is ready yet, or -1 once
-// the child closed its output (or sent a line past MAX_LINE) and every full line was taken.
+// the child closed its output and every full line was taken. A line past MAX_LINE is left out.
 int32_t island_agent_next(int32_t slot) {
     Agent *a = agent_at(slot);
     if (!a) return -1;
     size_t burst = 0;
     for (;;) {
         char *nl = a->len > a->scanned ? memchr(a->buf + a->scanned, '\n', a->len - a->scanned) : NULL;
-        if (nl) return (int32_t)(nl - a->buf) + 1;
+        if (nl && !a->skip) return (int32_t)(nl - a->buf) + 1;
+        if (nl) {
+            size_t n = (size_t)(nl - a->buf) + 1;
+            memmove(a->buf, a->buf + n, a->len - n);
+            a->len -= n;
+            a->scanned = 0;
+            a->skip = 0;
+            continue;
+        }
+        if (a->len > MAX_LINE) a->skip = 1;
+        if (a->skip) a->len = 0;
         a->scanned = a->len;
-        if (a->eof || a->len > MAX_LINE) return -1;
+        if (a->eof) return -1;
         if (burst >= READ_BURST) return 0;
         if (a->cap - a->len < READ_CHUNK) {
             size_t cap = a->cap ? a->cap * 2 : READ_CHUNK * 2;
@@ -167,6 +178,11 @@ int32_t island_agent_take(int32_t slot, uint8_t *out, size_t n) {
     memmove(a->buf, a->buf + n, a->len - n);
     a->len -= n;
     a->scanned = 0;
+    if (a->len == 0 && a->cap > READ_BURST) { // Don't sit on the room one big line needed.
+        free(a->buf);
+        a->buf = NULL;
+        a->cap = 0;
+    }
     return (int32_t)n;
 }
 

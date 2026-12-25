@@ -7,7 +7,11 @@ All notable changes are listed here. The format follows
 ## [Unreleased]
 
 ### Added
+- See which files an answer changed: click **files changed** under it. Click a file to open it.
 - Blue, besides red: click **color** on the SYSTEM page. The choice is remembered.
+
+### Fixed
+- A very large message from omp no longer ends its agent.
 
 ## [0.5.0] - 2026-12-24
 

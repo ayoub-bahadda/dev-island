@@ -376,6 +376,45 @@ priv fn agent(s: Island, mut v: ui.View<Msg>) {
         return
     }
     let at = a.turns.len().saturating_sub(s.back + 1)
+    let files = changed(s)
+    let listing = s.files && !busy_stage(a.stage) && !files.is_empty()
+    if listing { file_list(s, a, files, mut v) } else { answer(s, a, at, mut v) }
+    if !busy_stage(a.stage) && !a.session.is_empty() {
+        v.row("acts", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            if !files.is_empty() { link("files", if listing { "‹ answer" } else { "${files.len()} file${if files.len() == 1 { "" } else { "s" }} changed" }, s.tint.hot(), mut v, Msg.Files) }
+            link("copy", if s.warn == "copied" { "copied" } else { "copy answer" }, SOFT, mut v, Msg.Copy(a.id))
+            link("term", "go on in terminal ↗", SOFT, mut v, Msg.Terminal(a.id))
+        }
+    }
+    if !s.warn.is_empty() && s.warn != "copied" { v.text("warn", s.warn, mono(10.5, s.tint.hot(), mut v)) }
+    if a.slot >= 0 || !a.session.is_empty() {
+        prompt("reply", if a.stage == .Working { "steer it" } else { "follow up" }, s.reply, "SEND", false, s, mut v)
+    }
+}
+
+/// The files an answer changed. Each opens in the text editor.
+priv fn file_list(s: Island, a: Agent, files: Vec<Change>, mut v: ui.View<Msg>) {
+    v.scroll("files", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
+        for i in 0..files.len() {
+            let f = files[i]
+            let gone = f.how == "delete"
+            v.row_ix(i, ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(6.0, 4.0), style: row_style(mut v) }) { mut v =>
+                if !gone { v.on_click(Msg.OpenFile(i)) }
+                v.text("p", tail(near(f.path, a.dir, s.home), 42), if gone { mono(11.5, GRAY, mut v) } else { live(11.5, SOFT, WHITE, mut v) })
+                v.space()
+                if f.how == "edit" {
+                    v.text("n", "+${f.added}", mono(10.5, WHITE, mut v))
+                    v.text("o", "−${f.removed}", mono(10.5, s.tint.hot(), mut v))
+                } else {
+                    v.text("n", if gone { "deleted" } else { "written" }, mono(10.5, GRAY, mut v))
+                }
+            }
+        }
+    }
+}
+
+/// One exchange, `at` counted from the first.
+priv fn answer(s: Island, a: Agent, at: u64, mut v: ui.View<Msg>) {
     // Keyed by exchange, so each one opens at its top.
     v.scroll("out${at}", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
         if a.turns.len() > 1 && at < a.turns.len() {
@@ -385,16 +424,6 @@ priv fn agent(s: Island, mut v: ui.View<Msg>) {
         if !a.error.is_empty() { v.text_box("err", a.error, .Fill, .Hug, mono(11.5, s.tint.hot(), mut v)) }
         if at < a.turns.len() { reply_text(s.tint, a.turns[at].reply, open_w(s.screen) - 32.0, mut v) }
         if busy_stage(a.stage) && s.back == 0 { v.text_box("doing", "▸ ${clip(a.doing, 160)}", .Fill, .Hug, mono(11.0, s.tint.hot(), mut v)) }
-    }
-    if !busy_stage(a.stage) && !a.session.is_empty() {
-        v.row("acts", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
-            link("copy", if s.warn == "copied" { "copied" } else { "copy answer" }, SOFT, mut v, Msg.Copy(a.id))
-            link("term", "go on in terminal ↗", SOFT, mut v, Msg.Terminal(a.id))
-        }
-    }
-    if !s.warn.is_empty() && s.warn != "copied" { v.text("warn", s.warn, mono(10.5, s.tint.hot(), mut v)) }
-    if a.slot >= 0 || !a.session.is_empty() {
-        prompt("reply", if a.stage == .Working { "steer it" } else { "follow up" }, s.reply, "SEND", false, s, mut v)
     }
 }
 

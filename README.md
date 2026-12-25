@@ -45,6 +45,14 @@
 <td valign="top"><b>Accounts.</b> Sign in to Claude, ChatGPT, Copilot, Gemini, Cursor and others in your browser. No API keys.</td>
 </tr>
 <tr>
+<td><img src="docs/island-files.png" alt="The files an answer changed, with lines added and removed"></td>
+<td><img src="docs/island-music.png" alt="Spotify with halftone cover art"></td>
+</tr>
+<tr>
+<td valign="top"><b>Changes.</b> See which files an answer touched and by how much, and open them with a click.</td>
+<td valign="top"><b>Spotify.</b> Covers printed in three inks. Drag the bars to seek and set the volume; shuffle, repeat, skip.</td>
+</tr>
+<tr>
 <td><img src="docs/island-voice.png" alt="Dictating a task, with a live waveform"></td>
 <td><img src="docs/island-empty.png" alt="The empty page over 3D blood"></td>
 </tr>
@@ -53,11 +61,9 @@
 <td valign="top"><b>3D blood.</b> Ray-marched metaballs behind everything. They lean toward the pointer and churn faster while agents work.</td>
 </tr>
 <tr>
-<td><img src="docs/island-music.png" alt="Spotify with halftone cover art"></td>
 <td><img src="docs/island-system.png" alt="CPU, memory and open ports"></td>
 </tr>
 <tr>
-<td valign="top"><b>Spotify.</b> Covers printed in three inks. Drag the bars to seek and set the volume; shuffle, repeat, skip.</td>
 <td valign="top"><b>System.</b> CPU, memory, the active Azure subscription, and every open port: click to open it, stop its process in two clicks.</td>
 </tr>
 </table>
@@ -114,10 +120,13 @@ To have it start with your Mac, click **start at login** on the SYSTEM page.
 | **Go back / close** | <kbd>Esc</kbd> |
 | **Steer or follow up** | open the agent, type, <kbd>Enter</kbd>. Works days later too |
 | **Approve or answer** | click, or press the number |
+| **See what it changed** | **files changed**, under the answer. Click a file to open it in your text editor |
 | **Take it to a terminal** | **go on in terminal** opens the same conversation in omp |
 | **Let agents run commands unasked** | click **commands ask first**; applies to agents you start afterwards |
 | **Stop a port's process** | **stop**, then **KILL?** |
 | **Quit** | bottom right of SYSTEM. Running agents stop with it; conversations are there when you come back |
+
+The list covers what agents change with their editing tools, not what a shell command does to files.
 
 With **ask first**, agents read and edit files on their own and ask before running commands. With
 **run freely** they ask for nothing, so use it on work you can throw away.
