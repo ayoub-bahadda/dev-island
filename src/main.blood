@@ -3,7 +3,7 @@
 /// It opens while the pointer is over it, or with ⌥Space; ⌥⇧Space dictates a task. Inside: coding agents (omp)
 /// you start, answer and steer from the notch, Spotify, and the machine: load, open ports and
 /// the active Azure subscription.
-/// `--docs DIR` renders the README images (`docs.blood`), `--film` the release film (`film.blood`).
+/// `--docs DIR [blue]` renders the README images (`docs.blood`), `--film` the release film (`film.blood`).
 namespace dev_island
 
 priv const HOTKEY_ID: u32 = 1u32
@@ -267,7 +267,7 @@ priv fn next_cover(mut s: Island, dir: str) -> Option<Vec<u8>> needs { std.sys.P
         return .None
     }
     s.art_shown = s.music.art.clone()
-    if image(path, ART_N) is .Some(px) { return .Some(halftone(px, ART_N)) }
+    if image(path, ART_N) is .Some(px) { return .Some(halftone(px, ART_N, s.tint)) }
     .None
 }
 
@@ -283,7 +283,7 @@ priv fn upload(mut sh: ui.Window, n: u32, px: Vec<u8>, w: u64, h: u64, have: ui.
 }
 
 priv fn draw_scene(s: Island, mut px: Vec<u8>) {
-    render_scene(mut px, panel_shot(panel_h(s) / GRAIN), s.flow, s.lean.x, s.lean.y)
+    render_scene(mut px, s.tint, panel_shot(panel_h(s) / GRAIN), s.flow, s.lean.x, s.lean.y)
 }
 
 pub fn run() -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, IslandSys } {
@@ -310,11 +310,13 @@ pub fn run() -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Env
     let ready = false
     let placed = (0.0f32, 0.0f32)
     let placed_on = Screen {}
+    // The colour the textures were made in.
+    let inked = s.tint
     // 0 refuses the keyboard, 1 takes it on a click, 2 has it.
     let focus_mode: i32 = 0
     let scene: Vec<u8> = []
     let drop: Vec<u8> = []
-    blood(mut drop, DROP_N, DROP_N, drop_blobs().view_of(), 0, 0)
+    blood(mut drop, s.tint, DROP_N, DROP_N, drop_blobs().view_of(), 0, 0)
     while r.next(mut s, shell, draw, { mut st, move m, mut cmds =>
         update(mut st, move m, mut cmds)
         effects(mut st, dir)
@@ -337,7 +339,7 @@ pub fn run() -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Env
                     std.sys.Stdio.eprintln("dev-island: could not register ⌥⇧Space")
                 }
                 drop_id = upload(mut sh, 2u32, drop, DROP_N, DROP_N, drop_id)
-                ink_id = upload(mut sh, 4u32, bar_ink(), BAR_W, BAR_H, ink_id)
+                ink_id = upload(mut sh, 4u32, bar_ink(s.tint), BAR_W, BAR_H, ink_id)
                 hatch_id = upload(mut sh, 5u32, bar_hatch(), BAR_W, BAR_H, hatch_id)
                 scene_id = upload(mut sh, 1u32, scene, SCENE_W, SCENE_H, scene_id)
             }
@@ -362,6 +364,25 @@ pub fn run() -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Env
             let want_focus: i32 = if !s.open { 0 } else if s.held { 2 } else { 1 }
             if want_focus != focus_mode {
                 if IslandSys.focus(want_focus) == 1 { focus_mode = want_focus }
+            }
+            if s.tint != inked {
+                inked = s.tint
+                blood(mut drop, s.tint, DROP_N, DROP_N, drop_blobs().view_of(), 0, 0)
+                draw_scene(s, mut scene)
+                let drop_id = ui.ImageId.none()
+                let ink_id = ui.ImageId.none()
+                let scene_id = ui.ImageId.none()
+                let _ = r.with_window(Win.Island) { mut sh =>
+                    drop_id = upload(mut sh, 2u32, drop, DROP_N, DROP_N, drop_id)
+                    ink_id = upload(mut sh, 4u32, bar_ink(s.tint), BAR_W, BAR_H, ink_id)
+                    scene_id = upload(mut sh, 1u32, scene, SCENE_W, SCENE_H, scene_id)
+                }
+                s.tex_drop = drop_id
+                s.tex_ink = ink_id
+                s.tex_scene = scene_id
+                // The cover is printed again from its file.
+                s.art_shown = ""
+                r.invalidate(Win.Island)
             }
             if next_cover(mut s, dir) is .Some(px) {
                 // Uploaded as a new texture id, so a renderer without slots shows it too.
@@ -390,7 +411,8 @@ pub fn main() -> u8 {
     provide { ui.WindowHost, std.sys.Host, IslandSys } {
         let args = std.os.args()
         let mode = if args.is_empty() { "" } else { args[0].clone() }
-        if mode == "--docs" && args.len() == 2 { return run_docs(args[1]) }
+        if mode == "--docs" && args.len() == 2 { return run_docs(args[1], .Red) }
+        if mode == "--docs" && args.len() == 3 { return run_docs(args[1], tint_named(args[2])) }
         if mode == "--film" { return run_film("", []) }
         if mode == "--film-score" && args.len() == 3 { return run_score(args[1], args[2]) }
         if mode == "--film-stills" && args.len() > 2 {

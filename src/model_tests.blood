@@ -176,7 +176,7 @@ test "one clean drop, only for news, in a valid file" {
 
 test "the scene fills its texture, with blood in view and nothing below the panel" {
     let px: Vec<u8> = []
-    render_scene(mut px, panel_shot(60.0), 3.0, 0.4, -0.2)
+    render_scene(mut px, .Red, panel_shot(60.0), 3.0, 0.4, -0.2)
     assert px.len() == SCENE_W * SCENE_H * 4
     let red: u64 = 0
     let below: u64 = 0
@@ -189,6 +189,20 @@ test "the scene fills its texture, with blood in view and nothing below the pane
         }
     }
     assert red > 300 && below == 0
+}
+
+test "blue blood is the same scene with no red left in it" {
+    let red: Vec<u8> = []
+    let blue: Vec<u8> = []
+    render_scene(mut red, .Red, panel_shot(60.0), 3.0, 0.4, -0.2)
+    render_scene(mut blue, .Blue, panel_shot(60.0), 3.0, 0.4, -0.2)
+    let n: u64 = 0
+    for i in 0..(SCENE_W * SCENE_H) {
+        let at = i * 4
+        assert blue[at] == red[at + 2] && blue[at + 2] == red[at] && blue[at + 3] == 255u8
+        if blue[at + 2] >= 102u8 && blue[at] <= 51u8 { n += 1 }
+    }
+    assert n > 300
 }
 
 test "text helpers" {

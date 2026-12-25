@@ -409,10 +409,10 @@ pub fn run_film(dir: str, stills: Vec<f32>) -> u8 needs { ui.WindowHost, std.sys
     let w = ui.Scene.open<Msg>(4096, DESK_W, DESK_H)
     let ow = ui.Scene.open<Msg>(512, TITLE_W, TITLE_H)
     let drop_px: Vec<u8> = []
-    blood(mut drop_px, DROP_N, DROP_N, drop_blobs().view_of(), 0, 0)
+    blood(mut drop_px, .Red, DROP_N, DROP_N, drop_blobs().view_of(), 0, 0)
     let drop = sh.upload_image(drop_px.view_of(), DROP_N, DROP_N)
-    let art = sh.upload_image(demo_cover().view_of(), ART_N, ART_N)
-    let bar = sh.upload_image(bar_ink().view_of(), BAR_W, BAR_H)
+    let art = sh.upload_image(demo_cover(.Red).view_of(), ART_N, ART_N)
+    let bar = sh.upload_image(bar_ink(.Red).view_of(), BAR_W, BAR_H)
     let hatch = sh.upload_image(bar_hatch().view_of(), BAR_W, BAR_H)
     let scene = ui.ImageId.none()
     let px: Vec<u8> = []
@@ -424,7 +424,7 @@ pub fn run_film(dir: str, stills: Vec<f32>) -> u8 needs { ui.WindowHost, std.sys
         let t = n.to_f32() / FPS.to_f32()
         let f = Film { t, island: act(t) }
         if f.island.open {
-            render_scene(mut px, panel_shot(panel_h(f.island) / GRAIN), f.island.flow, 0.25 * std.f32.sin(t * 0.8), 0.0)
+            render_scene(mut px, .Red, panel_shot(panel_h(f.island) / GRAIN), f.island.flow, 0.25 * std.f32.sin(t * 0.8), 0.0)
             scene = if scene.is_none() { sh.upload_image(px.view_of(), SCENE_W, SCENE_H) } else { sh.replace_image(scene, px.view_of(), SCENE_W, SCENE_H) }
         }
         f.desk = act_desk(t)

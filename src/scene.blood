@@ -87,7 +87,7 @@ priv fn drops(t: f32, px: f32, py: f32) -> Vec<Drop> {
 priv const LIGHT: V3 = V3 { x: -0.46, y: -0.62, z: 0.63 }
 
 /// Writes the `shot.w` x `shot.h` RGBA texels of `shot` into `px` (cleared first).
-pub fn render_scene(mut px: Vec<u8>, shot: Shot3, t: f32, lean_x: f32, lean_y: f32) {
+pub fn render_scene(mut px: Vec<u8>, tint: Tint, shot: Shot3, t: f32, lean_x: f32, lean_y: f32) {
     px.clear()
     let owned = drops(t, lean_x, lean_y)
     let ds = owned.view_of()
@@ -127,7 +127,7 @@ pub fn render_scene(mut px: Vec<u8>, shot: Shot3, t: f32, lean_x: f32, lean_y: f
                 let sy = (y.to_f32() - lean_y * 4.0 + 400.0).to_u64()
                 let star = hash(sx, sy) < 1 && hash(sy, sx) < 110
                 let v: f32 = if star { 60.0 + (hash(sy, sx) % 110).to_f32() } else { 0.0 }
-                shade_out(mut px, v, v, v, th)
+                push_ink(mut px, tint, v, v, v, th)
                 continue
             }
             let e: f32 = 1.0
@@ -148,17 +148,10 @@ pub fn render_scene(mut px: Vec<u8>, shot: Shot3, t: f32, lean_x: f32, lean_y: f
             let rim = edge * edge * edge
             let deep = std.f32.clamp((z + 60.0) / 115.0, 0.25, 1.0)
             let body = (0.10 + 0.90 * diffuse * diffuse) * deep
-            shade_out(mut px,
+            push_ink(mut px, tint,
                 205.0 * body + 150.0 * spark + 95.0 * strip + 85.0 * rim * diffuse,
                 20.0 * body + 190.0 * spark + 22.0 * strip + 8.0 * rim,
                 38.0 * body + 185.0 * spark + 32.0 * strip + 18.0 * rim, th)
         }
     }
-}
-
-priv fn shade_out(mut px: Vec<u8>, r: f32, g: f32, b: f32, th: u8) {
-    px.push(dither(r, th))
-    px.push(dither(g, th))
-    px.push(dither(b, th))
-    px.push(255u8)
 }

@@ -124,6 +124,8 @@ pub enum Msg {
     /// Carries the conversation on in a terminal.
     Terminal(u64)
     LoginItem
+    /// Red to blue, or back.
+    FlipTint
     NoticeGone(u64)
     /// Ends the agent's process and drops it from the list.
     Dismiss(u64)
@@ -240,6 +242,7 @@ pub struct Island {
     voice: Voice = Voice {}
     typed_ns: u64 = 0
     muted: bool = false
+    tint: Tint = .Red
 
     cpu: f32 = 0.0
     prev_cpu: Vec<u64> = []
@@ -968,6 +971,7 @@ pub fn update(mut s: Island, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Language => { if !s.voice.langs.is_empty() { s.voice.lang = (s.voice.lang + 1) % s.voice.langs.len() } }
         .OpenUrl(url) => { if url.starts_with("https://") || url.starts_with("http://") { s.fx.open_url = move url } }
         .Mute => s.muted = !s.muted
+        .FlipTint => s.tint = if s.tint == .Red { .Blue } else { .Red }
         .Quit => { if s.quitting || working(s) == 0 { cmds.quit() } else { s.quitting = true } }
     }
     sync(mut s)

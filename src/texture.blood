@@ -40,7 +40,7 @@ priv fn dither(v: f32, t: u8) -> u8 {
 
 /// Writes `w` x `h` RGBA texels of `blobs` into `px` (cleared first). About `stars` texels in
 /// 256 of the background are stars (0 for none); `twinkle` shifts which are lit.
-pub fn blood(mut px: Vec<u8>, w: u64, h: u64, blobs: [Blob], stars: u64, twinkle: u64) {
+pub fn blood(mut px: Vec<u8>, tint: Tint, w: u64, h: u64, blobs: [Blob], stars: u64, twinkle: u64) {
     px.clear()
     for y in 0..h {
         let fy = y.to_f32()
@@ -60,22 +60,26 @@ pub fn blood(mut px: Vec<u8>, w: u64, h: u64, blobs: [Blob], stars: u64, twinkle
                 let r = 70.0 + 175.0 * shade + 60.0 * spec
                 let g = 4.0 + 20.0 * shade + 190.0 * spec
                 let b = 14.0 + 40.0 * shade + 190.0 * spec
-                px.push(dither(r, t))
-                px.push(dither(g, t))
-                px.push(dither(b, t))
+                push_ink(mut px, tint, r, g, b, t)
             } else {
                 // A dark red halo just outside the surface, then black with stars.
                 let glow = std.f32.clamp((f - 0.6) * 2.5, 0.0, 1.0)
                 let n = hash(x, y)
                 let star = n < stars && (hash(x + twinkle, y) % 5 != 0)
                 let sv: f32 = if star { 120.0 + (hash(y, x) % 120).to_f32() } else { 0.0 }
-                px.push(dither(70.0 * glow + sv, t))
-                px.push(dither(sv, t))
-                px.push(dither(10.0 * glow + sv, t))
+                push_ink(mut px, tint, 70.0 * glow + sv, sv, 10.0 * glow + sv, t)
             }
-            px.push(255u8)
         }
     }
+}
+
+/// One opaque texel shaded for red blood, dithered in `tint`.
+priv fn push_ink(mut px: Vec<u8>, tint: Tint, r: f32, g: f32, b: f32, th: u8) {
+    let (x, y, z) = tint.shade(r, g, b)
+    px.push(dither(x, th))
+    px.push(dither(y, th))
+    px.push(dither(z, th))
+    px.push(255u8)
 }
 
 /// A single drop for the closed island's ear.
@@ -95,14 +99,14 @@ priv fn texel(mut px: Vec<u8>, rgb: u32) {
     px.push(255u8)
 }
 
-/// The filled part of a bar: red ink with a wandering stipple, solid toward the right end.
-pub fn bar_ink() -> Vec<u8> {
+/// The filled part of a bar: ink with a wandering stipple, solid toward the right end.
+pub fn bar_ink(tint: Tint) -> Vec<u8> {
     let px: Vec<u8> = Vec.with_capacity<u8>(BAR_W * BAR_H * 4)
     for y in 0..BAR_H {
         for x in 0..BAR_W {
             let wave = 0.5 + 0.5 * std.f32.sin(x.to_f32() * 0.09 + y.to_f32() * 0.7)
             let dark = wave * 5.0 > BAYER[(y % 4) * 4 + x % 4].to_f32() + 0.5
-            texel(mut px, if dark { 0x7a1122u32 } else { 0xdc1f3au32 })
+            texel(mut px, if dark { tint.deep() } else { tint.ink() })
         }
     }
     px
@@ -117,9 +121,9 @@ pub fn bar_hatch() -> Vec<u8> {
     px
 }
 
-/// Prints an RGBA cover in three inks (black, red, bone) with ordered dither, stretching its own
+/// Prints an RGBA cover in three inks (black, the tint, bone) with ordered dither, stretching its own
 /// darkest-to-lightest range so flat covers keep some shape.
-pub fn halftone(src: Vec<u8>, n: u64) -> Vec<u8> {
+pub fn halftone(src: Vec<u8>, n: u64, tint: Tint) -> Vec<u8> {
     let luma: Vec<f32> = Vec.with_capacity<f32>(n * n)
     let lo: f32 = 1.0
     let hi: f32 = 0.0
@@ -136,7 +140,7 @@ pub fn halftone(src: Vec<u8>, n: u64) -> Vec<u8> {
             let v = (luma[y * n + x] - lo) / span * 2.0
             let t = (BAYER[(y % 4) * 4 + x % 4].to_f32() + 0.5) / 16.0
             let ink = v.to_u64() + (if v - v.to_u64().to_f32() > t { 1 } else { 0 })
-            texel(mut px, if ink == 0 { 0x0a0a0au32 } else if ink == 1 { 0xdc1f3au32 } else { 0xefede7u32 })
+            texel(mut px, if ink == 0 { 0x0a0a0au32 } else if ink == 1 { tint.ink() } else { 0xefede7u32 })
         }
     }
     px

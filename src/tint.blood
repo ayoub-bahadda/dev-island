@@ -1,0 +1,30 @@
+/// The island's one colour: blood red, or blue. Everything drawn in it asks here.
+namespace dev_island
+
+@derive(Copy, Eq) pub enum Tint { Red, Blue }
+
+/// The colour itself: stamps, markers, bars.
+pub fn Tint.ink(t: Tint) -> u32 { if t == .Blue { 0x1f6fdcu32 } else { 0xdc1f3au32 } }
+
+/// Brighter, for links, errors and what the pointer is on.
+pub fn Tint.hot(t: Tint) -> u32 { if t == .Blue { 0x4298ffu32 } else { 0xff4258u32 } }
+
+/// The dark grain in a bar.
+pub fn Tint.deep(t: Tint) -> u32 { if t == .Blue { 0x113d7au32 } else { 0x7a1122u32 } }
+
+/// Emphasis in a reply.
+pub fn Tint.pale(t: Tint) -> u32 { if t == .Blue { 0xb7cbe3u32 } else { 0xe3b7beu32 } }
+
+/// Code within a line of a reply.
+pub fn Tint.code(t: Tint) -> u32 { if t == .Blue { 0x8bbeffu32 } else { 0xff8b98u32 } }
+
+/// Shading computed for red blood, in this colour. Greys, such as stars, stay as they are.
+pub fn Tint.shade(t: Tint, r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    if t == .Blue { (b, g + 0.4 * std.f32.max(r - g, 0.0), r) } else { (r, g, b) }
+}
+
+/// Its name on screen and in the saved settings.
+pub fn Tint.name(t: Tint) -> str { if t == .Blue { "blue" } else { "red" } }
+
+/// The colour called `name`; red for anything unknown.
+pub fn tint_named(name: str) -> Tint { if name == "blue" { .Blue } else { .Red } }

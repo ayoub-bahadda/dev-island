@@ -21,13 +21,15 @@ namespace dev_island
     lang: str = ""
     ask_first: bool = true
     muted: bool = false
+    /// `red` or `blue`.
+    tint: str = "red"
     agents: Vec<SavedAgent> = []
     /// Processes running at the time, to end if the island crashed and left them.
     pids: Vec<u64> = []
 }
 
 pub fn snapshot(s: Island) -> Saved {
-    let out = Saved { dir: s.dir.clone(), model: s.model.clone(), lang: language(s), ask_first: s.ask_first, muted: s.muted }
+    let out = Saved { dir: s.dir.clone(), model: s.model.clone(), lang: language(s), ask_first: s.ask_first, muted: s.muted, tint: s.tint.name() }
     for a in s.agents {
         out.agents.push(SavedAgent {
             task: a.task.clone(), dir: a.dir.clone(), session: a.session.clone(), model: a.model.clone(), ask_first: a.ask_first
@@ -43,6 +45,7 @@ pub fn restore(mut s: Island, saved: Saved) {
     s.model = saved.model.clone()
     s.ask_first = saved.ask_first
     s.muted = saved.muted
+    s.tint = tint_named(saved.tint)
     for i in 0..s.voice.langs.len() { if s.voice.langs[i] == saved.lang { s.voice.lang = i } }
     for a in saved.agents {
         s.agents.push(Agent {
