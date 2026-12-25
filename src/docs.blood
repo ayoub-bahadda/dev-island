@@ -1,4 +1,4 @@
-/// `dev-island --docs DIR` renders the README images from a fixed demo state, through the same
+/// `dev-island --docs DIR [blue]` renders the README images from a fixed demo state, through the same
 /// `draw` the app uses. Demo data keeps real tasks, pids, tracks and subscriptions out of the
 /// repository.
 namespace dev_island
@@ -79,7 +79,7 @@ pub fn demo_island(shot: Shot) -> Island {
 }
 
 /// Stand-in cover art: a lit sphere with craters, like the moon on blood-lang.org.
-pub fn demo_cover() -> Vec<u8> {
+pub fn demo_cover(tint: Tint) -> Vec<u8> {
     let px: Vec<u8> = []
     let mid = ART_N.to_f32() * 0.5
     let r = mid * 0.78
@@ -104,7 +104,7 @@ pub fn demo_cover() -> Vec<u8> {
             px.push(255u8)
         }
     }
-    halftone(px, ART_N)
+    halftone(px, ART_N, tint)
 }
 
 /// Big, slow blobs for the banner background.
@@ -162,7 +162,7 @@ fn docs_draw(id: Win, d: DocState, mut v: ui.View<Msg>) {
 
 priv fn banner(d: DocState, mut v: ui.View<Msg>) {
     let title = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)), font: ui.Font { size_pt: 54.0, face: ui.FACE_MONO } })
-    let tag = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xdc1f3au32, 1.0)), font: ui.Font { size_pt: 17.0, face: ui.FACE_MONO } })
+    let tag = v.style(ui.Style { color: .Some(ui.Color.from_rgb(d.island.tint.ink(), 1.0)), font: ui.Font { size_pt: 17.0, face: ui.FACE_MONO } })
     let small = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x7a7a7au32, 1.0)), font: ui.Font { size_pt: 13.0, face: ui.FACE_MONO } })
     v.stack("banner", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000u32, 1.0)) }) }) { mut v =>
         v.image("bg", ui.Size { w: BANNER_W, h: BANNER_H }, d.bg)
@@ -198,16 +198,17 @@ priv fn after(shot: Shot) -> Option<Shot> {
 }
 
 /// Renders the images into `dir`. Returns 0 once all are written.
-pub fn run_docs(dir: str) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
+pub fn run_docs(dir: str, tint: Tint) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
     let d = DocState { island: demo_island(.Banner) }
+    d.island.tint = tint
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
     let bg_px: Vec<u8> = []
-    blood(mut bg_px, BG_W, BG_H, banner_blobs().view_of(), 0, 0)
+    blood(mut bg_px, tint, BG_W, BG_H, banner_blobs().view_of(), 0, 0)
     let scene_px: Vec<u8> = []
-    render_scene(mut scene_px, panel_shot(panel_h(d.island) / GRAIN), d.island.flow, 0.0, 0.0)
+    render_scene(mut scene_px, tint, panel_shot(panel_h(d.island) / GRAIN), d.island.flow, 0.0, 0.0)
     let drop_px: Vec<u8> = []
-    blood(mut drop_px, DROP_N, DROP_N, drop_blobs().view_of(), 0, 0)
+    blood(mut drop_px, tint, DROP_N, DROP_N, drop_blobs().view_of(), 0, 0)
     let uploaded = false
     let turns: u64 = 0
     while r.next(mut d, docs_shell, docs_draw, { mut _st, move _m, mut _cmds => }) {
@@ -224,8 +225,8 @@ pub fn run_docs(dir: str) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
                 bg = sh.upload_image(bg_px.view_of(), BG_W, BG_H)
                 scene = sh.upload_image(scene_px.view_of(), SCENE_W, SCENE_H)
                 drop = sh.upload_image(drop_px.view_of(), DROP_N, DROP_N)
-                art = sh.upload_image(demo_cover().view_of(), ART_N, ART_N)
-                ink = sh.upload_image(bar_ink().view_of(), BAR_W, BAR_H)
+                art = sh.upload_image(demo_cover(tint).view_of(), ART_N, ART_N)
+                ink = sh.upload_image(bar_ink(tint).view_of(), BAR_W, BAR_H)
                 hatch = sh.upload_image(bar_hatch().view_of(), BAR_W, BAR_H)
             }
             d.bg = bg
@@ -255,6 +256,7 @@ pub fn run_docs(dir: str) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
         let .Some(shot) = after(d.shot) else { return 0u8 }
         d.shot = shot
         let next = demo_island(shot)
+        next.tint = tint
         next.tex_scene = d.island.tex_scene
         next.tex_drop = d.island.tex_drop
         next.tex_art = d.island.tex_art
@@ -262,7 +264,7 @@ pub fn run_docs(dir: str) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
         next.tex_hatch = d.island.tex_hatch
         d.island = move next
         // Each page is a different height, and the blood sits in the middle of it.
-        render_scene(mut scene_px, panel_shot(panel_h(d.island) / GRAIN), d.island.flow, 0.0, 0.0)
+        render_scene(mut scene_px, tint, panel_shot(panel_h(d.island) / GRAIN), d.island.flow, 0.0, 0.0)
         let _ = r.with_window(Win.Island) { mut sh => d.island.tex_scene = sh.upload_image(scene_px.view_of(), SCENE_W, SCENE_H) }
         turns = 0
     }

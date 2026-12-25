@@ -6,6 +6,9 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Blue, besides red: click **color** on the SYSTEM page. The choice is remembered.
+
 ## [0.5.0] - 2026-12-24
 
 ### Added

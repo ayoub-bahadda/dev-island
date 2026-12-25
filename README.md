@@ -109,6 +109,7 @@ To have it start with your Mac, click **start at login** on the SYSTEM page.
 | **Dictate a task** | <kbd>⌥</kbd> <kbd>⇧</kbd> <kbd>Space</kbd> or the microphone. Again to send, **edit** to stop, <kbd>Esc</kbd> to discard |
 | **Change the spoken language** | click the two letters beside the microphone |
 | **Sound, start at login** | bottom of SYSTEM |
+| **Red or blue** | **color**, bottom of SYSTEM |
 | **Start an agent** | type a task, <kbd>Enter</kbd> |
 | **Go back / close** | <kbd>Esc</kbd> |
 | **Steer or follow up** | open the agent, type, <kbd>Enter</kbd>. Works days later too |

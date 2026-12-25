@@ -175,7 +175,7 @@ test "a finished agent gives up its process, and a follow-up resumes it" {
 }
 
 test "what is saved comes back; running work comes back as stopped" {
-    let s = Island { dir: "/a", model: "p/m", ask_first: false, muted: true }
+    let s = Island { dir: "/a", model: "p/m", ask_first: false, muted: true, tint: .Blue }
     s.voice.langs = ["en-US", "fr-FR"]
     s.voice.lang = 1
     s.agents.push(new_agent())
@@ -185,11 +185,11 @@ test "what is saved comes back; running work comes back as stopped" {
     let t = Island {}
     t.voice.langs = ["en-US", "fr-FR"]
     restore(mut t, std.json.decode<Saved>(text)?)
-    assert t.dir == "/a" && t.model == "p/m" && !t.ask_first && t.muted && t.voice.lang == 1
+    assert t.dir == "/a" && t.model == "p/m" && !t.ask_first && t.muted && t.tint == .Blue && t.voice.lang == 1
     assert t.agents[0].stage == .Stopped && !t.agents[0].seen && t.agents[0].slot == -1 && t.agents[0].turns[0].you == "t" && t.next_id == 2
     // A file from an older version lacks fields and may have others.
     let old = std.json.decode<Saved>("{\"muted\":true,\"gone\":1,\"agents\":[{\"task\":\"x\"}]}")?
-    assert old.muted && old.ask_first && old.agents[0].task == "x"
+    assert old.muted && tint_named(old.tint) == .Red && old.ask_first && old.agents[0].task == "x"
 }
 
 test "only processes of ours are ended after a crash" {
