@@ -1,6 +1,6 @@
 Package {
     name: "dev_island"
-    version: "0.5.0"
+    version: "0.6.0"
     entry: "dev_island.main"
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
@@ -16,5 +16,5 @@ Package {
         }
     } }
     src: "src"
-    toolchain: "0.0.21"
+    toolchain: "0.0.23"
 }

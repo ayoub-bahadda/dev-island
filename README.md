@@ -97,7 +97,7 @@ xattr -dr com.apple.quarantine ~/Applications/Dev\ Island.app
 **Build from source.** You need Xcode Command Line Tools and the Blood toolchain:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.21/tools/install/install.sh
+curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.23/tools/install/install.sh
 sh install.sh && export PATH="$HOME/.blood/bin:$PATH"
 
 git clone https://github.com/ayoub-bahadda/dev-island && cd dev-island
